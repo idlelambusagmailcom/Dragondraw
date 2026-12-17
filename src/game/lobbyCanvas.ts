@@ -2034,6 +2034,88 @@ function drawLobbyBuildingZone(
     ctx.beginPath();
     ctx.arc(0, 0, 10, 0, Math.PI * 2);
     ctx.fill();
+  } else if (zone.id === 'portal') {
+    const swirl = time * 1.6;
+    ctx.strokeStyle = '#5EEAD4';
+    ctx.lineWidth = 5;
+    ctx.fillStyle = 'rgba(19, 78, 74, 0.92)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 52, 66, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(94, 234, 212, 0.75)';
+    ctx.lineWidth = 3;
+    for (let k = 0; k < 3; k++) {
+      ctx.beginPath();
+      ctx.arc(0, 0, 14 + k * 13, swirl + k * 1.4, swirl + k * 1.4 + 4.1);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#CCFBF1';
+    ctx.beginPath();
+    ctx.arc(0, 0, 6 + Math.sin(time * 4) * 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (zone.id === 'hatchery') {
+    ctx.fillStyle = '#78350F';
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(-62, -46, 124, 92, 14);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#FDE68A';
+    ctx.beginPath();
+    ctx.ellipse(0, 4, 20, 26, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#B45309';
+    ctx.beginPath();
+    ctx.arc(-6, -2, 3.2, 0, Math.PI * 2);
+    ctx.arc(7, 1, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FEF3C7';
+    ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('HATCHERY', 0, -30);
+  } else if (zone.id === 'training') {
+    ctx.fillStyle = '#1C1917';
+    ctx.strokeStyle = '#FB923C';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(-62, -46, 124, 92, 14);
+    ctx.fill();
+    ctx.stroke();
+    // Console screen
+    ctx.fillStyle = '#0F172A';
+    ctx.beginPath();
+    ctx.roundRect(-34, -22, 68, 40, 6);
+    ctx.fill();
+    ctx.fillStyle = Math.sin(time * 5) > 0 ? '#4ADE80' : '#22D3EE';
+    ctx.font = '700 9px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('TRAIN ▶', 0, 2);
+    ctx.fillStyle = '#FDBA74';
+    ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText('TRAINING HALL', 0, -32);
+  } else if (zone.id === 'flamehopper') {
+    ctx.fillStyle = '#450A0A';
+    ctx.strokeStyle = '#F87171';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(-62, -46, 124, 92, 14);
+    ctx.fill();
+    ctx.stroke();
+    // Mini 2D arcade screen: columns + flyer
+    ctx.fillStyle = '#7C2D12';
+    ctx.fillRect(-40, -18, 12, 44);
+    ctx.fillRect(-8, 6, 12, 20);
+    ctx.fillRect(26, -26, 12, 52);
+    ctx.fillStyle = '#FDE047';
+    ctx.beginPath();
+    ctx.arc(-2, -14, 5 + Math.sin(time * 6) * 1.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FCA5A5';
+    ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('FLAME HOPPER', 0, -34);
   } else if (zone.id === 'fountain') {
     ctx.fillStyle = fountainClaimedToday ? '#CBD5E1' : '#E2E8F0';
     ctx.strokeStyle = '#64748B';

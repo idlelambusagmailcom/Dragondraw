@@ -241,6 +241,7 @@ export interface KingdomLandmark {
 
 export type AppScreen =
   | 'HOME_CENTER'
+  | 'FLAME_HOPPER'
   | 'BATTLE_MODE'
   | 'MINIGAME_RINGS'
   | 'MINIGAME_COINS'
@@ -361,7 +362,11 @@ export interface LobbyZone {
     | 'fountain'
     | 'cozy_home'
     | 'armory'
-    | 'alchemist';
+    | 'alchemist'
+    | 'hatchery'
+    | 'training'
+    | 'flamehopper'
+    | 'portal';
   title: string;
   subtitle: string;
   biome: string;

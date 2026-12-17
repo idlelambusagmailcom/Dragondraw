@@ -488,6 +488,38 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
         onAddXp(35);
       } else if (zone.id === 'cozy_home') {
       onOpenDressingRoom();
+      } else if (zone.id === 'hatchery') {
+        onOpenHatchery();
+      } else if (zone.id === 'training') {
+        onOpenTrainingHall();
+      } else if (zone.id === 'flamehopper') {
+        onLaunchFlameHopper();
+      } else if (zone.id === 'portal') {
+        const lobby = lobbyRef.current;
+        if (lobby) {
+          lobby.player.x = ZONE_XY.portal.x;
+          lobby.player.y = ZONE_XY.portal.y + 130;
+          lobby.player.speed = 0;
+          lobby.player.speechBubble = 'Whoosh! The portal sparkles... you are home!';
+          lobby.player.speechTimer = 3.4;
+          lobby.captureNotice = 'Enter Portal · Welcome home to the Royal Courtyard!';
+          lobby.captureNoticeTimer = 3.6;
+          for (let i = 0; i < 24; i++) {
+            const a = Math.random() * Math.PI * 2;
+            lobby.ambientParticles.push({
+              x: lobby.player.x,
+              y: lobby.player.y,
+              vx: Math.cos(a) * (90 + Math.random() * 130),
+              vy: Math.sin(a) * (90 + Math.random() * 130),
+              r: 3 + Math.random() * 3,
+              color: i % 2 === 0 ? '#5EEAD4' : '#CCFBF1',
+              alpha: 0.95,
+              life: 0.9,
+              maxLife: 0.9,
+            });
+          }
+        }
+        soundFX.playGem();
       } else if (zone.id === 'armory') {
         pushPopupNotice({
           dragonId: 'armory-notice',
@@ -517,6 +549,9 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
       fountainLastClaimDate,
       todayDayKey,
       pushPopupNotice,
+      onOpenHatchery,
+      onOpenTrainingHall,
+      onLaunchFlameHopper,
     ]
   );
 

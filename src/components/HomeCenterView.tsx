@@ -80,15 +80,17 @@ interface HomeCenterViewProps {
     dragonId: string,
     updater: (prev: DragonSocialRecord) => DragonSocialRecord
   ) => void;
-  onToggleMute: () => void;
+onToggleMute: () => void;
   onAddScales: (amount: number) => void;
   onAddXp: (amount: number) => void;
   onOpenDressingRoom: () => void;
   onOpenShop: () => void;
   onOpenCozyHome: () => void;
+  onOpenHatchery?: () => void;
+  onOpenTrainingHall?: () => void;
+  onLaunchFlameHopper?: () => void;
   onLaunchMinigame: (game: MinigameId, rival: LobbyAiDragon | null) => void;
 }
-
 interface DragonChatApiResponse {
   shouldRespond: boolean;
   reply: string;
@@ -183,6 +185,9 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
   onAddXp,
   onOpenDressingRoom,
   onOpenShop,
+  onOpenHatchery = () => {},
+  onOpenTrainingHall = () => {},
+  onLaunchFlameHopper = () => {},
   onLaunchMinigame,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);

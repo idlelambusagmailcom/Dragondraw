@@ -92,6 +92,11 @@ export const DressingRoomModal: React.FC<DressingRoomModalProps> = ({
     customizationMode === 'custom' ? 'custom' : 'preset'
   );
   const [cosmeticFilter, setCosmeticFilter] = useState<'all' | CosmeticSlot>('all');
+  const [previewStance, setPreviewStance] = useState<'stand' | 'fly'>('stand');
+  const previewStanceRef = useRef<'stand' | 'fly'>('stand');
+  useEffect(() => {
+    previewStanceRef.current = previewStance;
+  }, [previewStance]);
 
   useEffect(() => {
     let active = true;
@@ -137,6 +142,7 @@ export const DressingRoomModal: React.FC<DressingRoomModalProps> = ({
     let angle = -0.15;
     let blinkTimer = 1.8;
     let isBlinking = false;
+    let animWingFold = previewStanceRef.current === 'fly' ? 0 : 1;
     let lastTime = startTime;
 
     const renderPreview = (now: number) => {
@@ -191,6 +197,10 @@ export const DressingRoomModal: React.FC<DressingRoomModalProps> = ({
 
       const useCustom = customizationMode === 'custom' && customSpriteRef.current !== null;
 
+      const isPreviewFlying = previewStanceRef.current === 'fly';
+      const targetFold = isPreviewFlying ? 0 : 1;
+      animWingFold += (targetFold - animWingFold) * (1 - Math.exp(-8.5 * dt));
+
       const previewDragon: Dragon = {
         id: 'preview',
         name: playerName || 'Pip',
@@ -201,7 +211,7 @@ export const DressingRoomModal: React.FC<DressingRoomModalProps> = ({
         vy: 0,
         angle,
         targetAngle,
-        speed: 180,
+        speed: isPreviewFlying ? 180 : 0,
         radius: levelProgress?.previewRadius ?? 34,
         mass: 150,
         score: 0,
@@ -220,6 +230,9 @@ export const DressingRoomModal: React.FC<DressingRoomModalProps> = ({
         cloudId: null,
         spawnProtection: 0,
         eatFlash: 0,
+        isFlying: isPreviewFlying,
+        wingFold: animWingFold,
+        walkPhase: 0,
       };
 
       drawCuteDragon(ctx, previewDragon, elapsed, true, 'self');
@@ -305,18 +318,43 @@ export const DressingRoomModal: React.FC<DressingRoomModalProps> = ({
                 onMouseMove={handlePreviewPointerMove}
                 className="w-[260px] h-[180px] rounded-xl cursor-crosshair"
               />
+              <div className="mt-2.5 flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg p-1">
+                <button
+                  type="button"
+                  onClick={() => setPreviewStance('stand')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                    previewStance === 'stand'
+                      ? 'bg-pink-500/25 text-pink-200 border border-pink-400/50'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  Standing (Folded)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewStance('fly')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                    previewStance === 'fly'
+                      ? 'bg-sky-500/25 text-sky-200 border border-sky-400/50'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  Flying (Spread)
+                </button>
+              </div>
               <p className="mt-2 text-xs text-slate-400 text-center">
-                Move cursor over mirror to preview hats, glasses, capes & trails
+                Move cursor over mirror to preview folded &amp; flying wings, hats, capes &amp; trails
               </p>
               {levelProgress && (
                 <div className="w-full mt-3 pt-2.5 border-t border-slate-800/80">
-                  <div className="flex items-center justify-between text-[11px] mb-1">
-                    <span className="font-bold text-amber-300 font-mono-num">
-                      Dragon Lv. {levelProgress.level}
+                  <div className="flex items-center justify-between text-[11px] mb-1 gap-2">
+                    <span className="font-bold text-amber-300 truncate">
+                      Lv. {levelProgress.level} · {levelProgress.levelName}
                     </span>
-                    <span className="font-mono-num text-slate-400">
-                      {levelProgress.currentLevelXp.toLocaleString()} /{' '}
-                      {levelProgress.nextLevelXp.toLocaleString()} EXP
+                    <span className="font-mono-num text-slate-400 shrink-0">
+                      {levelProgress.isMaxLevel
+                        ? 'MAX'
+                        : `${levelProgress.currentLevelXp.toLocaleString()} / ${levelProgress.nextLevelXp.toLocaleString()} EXP`}
                     </span>
                   </div>
                   <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">

@@ -1,12 +1,27 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Flame, RotateCcw, Trophy, Zap } from 'lucide-react';
-import { DragonPalette, DragonPatternId } from '../../types/game';
+import {
+  DragonPalette,
+  DragonPatternId,
+  EquippedCosmetics,
+  LobbyAiDragon,
+} from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
 interface FlameHopperGameProps {
   playerName: string;
   playerPalette: DragonPalette;
   playerPattern: DragonPatternId;
+  customSprite?: HTMLCanvasElement | null;
+  customEyesOverlay?: boolean;
+  playerCosmetics?: EquippedCosmetics;
+  playerRadius?: number;
+  rival?: LobbyAiDragon | null;
+  isSimulation?: boolean;
+  initialBestScore?: number;
+  onBestScoreChange?: (newBest: number) => void;
+  onScoreUpdate?: (playerScore: number, rivalScore: number, rivalStatus: string) => void;
+  onComplete?: (coinsEarned: number, playerScore: number, rivalScore: number) => void;
   onExit: () => void;
 }
 
@@ -48,21 +63,16 @@ const SCROLL_BASE = 250;
 const OBSTACLE_SPACING = 360;
 const PLAYER_R = 17;
 
-const FLAME_HOPPER_BEST_KEY = 'flameHopperBestScore';
-
-function loadHopperBest(): number {
-  try {
-    const raw = localStorage.getItem(FLAME_HOPPER_BEST_KEY);
-    return raw ? Math.max(0, parseInt(raw, 10) || 0) : 0;
-  } catch {
-    return 0;
-  }
-}
-
 export const FlameHopperGame: React.FC<FlameHopperGameProps> = ({
   playerName,
   playerPalette,
   playerPattern,
+  rival = null,
+  isSimulation = false,
+  initialBestScore = 0,
+  onBestScoreChange,
+  onScoreUpdate,
+  onComplete,
   onExit,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -72,16 +82,30 @@ export const FlameHopperGame: React.FC<FlameHopperGameProps> = ({
   const [phase, setPhase] = useState<'ready' | 'running' | 'dead'>('ready');
   const [score, setScore] = useState(0);
   const [coins, setCoins] = useState(0);
-  const [best, setBest] = useState(() => loadHopperBest());
+  const [best, setBest] = useState(() => Math.max(0, initialBestScore));
   const [runKey, setRunKey] = useState(1);
   const [finalCoins, setFinalCoins] = useState(0);
+  const [earnedScales, setEarnedScales] = useState(0);
+  const [rivalScore, setRivalScore] = useState(0);
+  const [streak, setStreak] = useState(0);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
+  const bestRef = useRef(best);
+  bestRef.current = best;
+  const onBestScoreChangeRef = useRef(onBestScoreChange);
+  onBestScoreChangeRef.current = onBestScoreChange;
+  const onScoreUpdateRef = useRef(onScoreUpdate);
+  onScoreUpdateRef.current = onScoreUpdate;
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
 
   const startRun = useCallback(() => {
     setScore(0);
     setCoins(0);
     setFinalCoins(0);
+    setEarnedScales(0);
+    setRivalScore(0);
+    setStreak(0);
     setPhase('running');
   }, []);
 
@@ -89,6 +113,9 @@ export const FlameHopperGame: React.FC<FlameHopperGameProps> = ({
     setScore(0);
     setCoins(0);
     setFinalCoins(0);
+    setEarnedScales(0);
+    setRivalScore(0);
+    setStreak(0);
     setPhase('ready');
   }, []);
 
@@ -143,6 +170,10 @@ export const FlameHopperGame: React.FC<FlameHopperGameProps> = ({
     let dist = 0;
     let coinCount = 0;
     let scoreCount = 0;
+    let coinStreak = 0;
+    let streakTimer = 0;
+    let rivalSimScore = 0;
+    let rivalSyncAccum = 0;
     let camX = 0;
     let deadFlag = false;
     let nextObstacleDist = 620;
@@ -165,6 +196,10 @@ export const FlameHopperGame: React.FC<FlameHopperGameProps> = ({
       dist = 0;
       coinCount = 0;
       scoreCount = 0;
+      coinStreak = 0;
+      streakTimer = 0;
+      rivalSimScore = 0;
+      rivalSyncAccum = 0;
       camX = 0;
       deadFlag = false;
       nextObstacleDist = 620;
@@ -180,14 +215,20 @@ export const FlameHopperGame: React.FC<FlameHopperGameProps> = ({
       setScore(scoreCount);
       setCoins(coinCount);
       setFinalCoins(coinCount);
+      setRivalScore(Math.round(rivalSimScore));
+      const scalesReward = isSimulation
+        ? 0
+        : Math.max(4, Math.round(scoreCount / 12 + coinCount * 2));
+      setEarnedScales(scalesReward);
       setPhase('dead');
-      try {
-        const prevBest = loadHopperBest();
-        const newBest = Math.max(prevBest, scoreCount);
-        localStorage.setItem(FLAME_HOPPER_BEST_KEY, String(newBest));
-        setBest(newBest);
-      } catch {
-        // ignore storage errors
+      if (!isSimulation) {
+        const newBest = Math.max(bestRef.current, scoreCount);
+        if (newBest !== bestRef.current) {
+          bestRef.current = newBest;
+          setBest(newBest);
+          onBestScoreChangeRef.current?.(newBest);
+        }
+        onCompleteRef.current?.(scalesReward, scoreCount, Math.round(rivalSimScore));
       }
     };
 
@@ -346,21 +387,47 @@ export const FlameHopperGame: React.FC<FlameHopperGameProps> = ({
           while (obstacles.length > 0 && obstacles[0].x < camX - 220) obstacles.shift();
           while (coinList.length > 0 && coinList[0].x < camX - 160) coinList.shift();
 
-          // Coin pickup
+          if (streakTimer > 0) {
+            streakTimer = Math.max(0, streakTimer - dt);
+            if (streakTimer === 0 && coinStreak > 0) {
+              coinStreak = 0;
+              setStreak(0);
+            }
+          }
+
+          // Coin pickup (+ streak bonus!)
           for (const c of coinList) {
-            if (!c.taken && Math.hypot(c.x - player.x, c.y - player.y) < PLAYER_R + 13) {
+            if (!c.taken && Math.hypot(c.x - player.x, c.y - player.y) < PLAYER_R + 14) {
               c.taken = true;
               coinCount += 1;
-              scoreCount += 5;
+              coinStreak += 1;
+              streakTimer = 2.4;
+              const streakBonus = coinStreak >= 3 ? Math.min(15, coinStreak * 2) : 0;
+              scoreCount += 5 + streakBonus;
               setScore(scoreCount);
               setCoins(coinCount);
-              burst(c.x, c.y, '#FDE047', 8);
+              setStreak(coinStreak);
+              burst(c.x, c.y, coinStreak >= 3 ? '#34D399' : '#FDE047', 9);
               soundFX.playGem();
             }
           }
 
+          if (rival && !isSimulation) {
+            rivalSimScore += dt * (9.5 + Math.random() * 4.5);
+            rivalSyncAccum += dt;
+            if (rivalSyncAccum >= 0.4) {
+              rivalSyncAccum = 0;
+              const roundedRival = Math.round(rivalSimScore);
+              setRivalScore(roundedRival);
+              onScoreUpdateRef.current?.(
+                scoreCount,
+                roundedRival,
+                scoreCount >= roundedRival ? 'You Lead!' : `${rival.name} Leading`
+              );
+            }
+          }
+
           // Collisions
-          const floorY = WORLD_H - GROUND_H;
           for (const ob of obstacles) {
             const withinX = player.x + PLAYER_R * 0.72 > ob.x && player.x - PLAYER_R * 0.72 < ob.x + ob.w;
             if (!withinX) continue;
@@ -619,7 +686,7 @@ export const FlameHopperGame: React.FC<FlameHopperGameProps> = ({
 
     animId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(animId);
-  }, [playerPalette, playerPattern, runKey]);
+  }, [playerPalette, playerPattern, runKey, rival, isSimulation]);
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-slate-950 select-none">
@@ -642,6 +709,16 @@ export const FlameHopperGame: React.FC<FlameHopperGameProps> = ({
           <span className="text-xs font-bold text-yellow-300 flex items-center gap-1 font-mono-num">
             <Zap className="w-3.5 h-3.5" /> {phase === 'dead' ? finalCoins : coins}
           </span>
+          {streak >= 3 && phase === 'running' && (
+            <span className="text-xs font-bold text-emerald-300 font-mono-num">
+              {streak}x Chain!
+            </span>
+          )}
+          {rival && !isSimulation && (
+            <span className="text-xs font-semibold text-amber-200 font-mono-num border-l border-slate-700 pl-3">
+              {rival.name}: {rivalScore}
+            </span>
+          )}
         </div>
       </div>
 
@@ -676,7 +753,7 @@ export const FlameHopperGame: React.FC<FlameHopperGameProps> = ({
               Tap <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-white font-bold">Space</kbd>{' '}
               to flap your wings and rise.
               <br />
-              Thread the lava columns, grab coins, don't touch the rock!
+              Thread the lava columns, chain coins, don&apos;t touch the rock!
             </p>
             <p className="text-xs text-slate-400 mt-3">Press D or Space to launch</p>
           </div>
@@ -692,6 +769,18 @@ export const FlameHopperGame: React.FC<FlameHopperGameProps> = ({
               <span className="font-bold text-amber-300 font-mono-num">{finalCoins}</span> · Best{' '}
               <span className="font-bold text-amber-300 font-mono-num">{best}</span>
             </p>
+            {!isSimulation && earnedScales > 0 && (
+              <p className="text-xs font-bold text-emerald-300 mt-1.5 font-mono-num">
+                +{earnedScales} Scales Earned!
+              </p>
+            )}
+            {rival && !isSimulation && (
+              <p className="text-xs text-amber-200 mt-1 font-mono-num">
+                {score >= rivalScore
+                  ? `Beat ${rival.name} (${score} - ${rivalScore})!`
+                  : `${rival.name} led (${rivalScore} - ${score})`}
+              </p>
+            )}
             <p className="text-xs text-slate-400 mt-3">Press D or Space to try again</p>
           </div>
         </div>

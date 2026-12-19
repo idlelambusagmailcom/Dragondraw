@@ -1,16 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ChevronDown,
   Cloud,
+  Crown,
   Flame,
   Gamepad2,
   Gem,
+  KeyRound,
+  ListChecks,
   MessageCircle,
   Navigation,
   Send,
+  Shield,
   Shirt,
   ShoppingBag,
+  Skull,
   Smile,
+  Snowflake,
   Sparkles,
   Star,
   Swords,
@@ -22,28 +29,36 @@ import {
   Wind,
   X,
 } from 'lucide-react';
+import { DragonPrisonView } from './DragonPrisonView';
 import {
   EmojiWheel,
   EmoteKind,
   getEmoteFromCursorOffset,
 } from './EmojiWheel';
 import {
+  CITADEL_WORLD_MIN,
+  CITADEL_WORLD_SPAN,
+  CosmeticItemDef,
   DragonLevelProgress,
-  FOUNTAIN_LAST_CLAIMED_STORAGE_KEY,
   getDragonTier,
   PLAZA_HEIGHT,
   PLAZA_WIDTH,
 } from '../game/constants';
+import type { CozyHomeConfig } from '../game/cozyHomeConfig';
 import { humanizeLobbyText } from '../game/dragonBrain';
 import {
+  createInitialLobbyGuards,
   createPlazaSparkCoins,
   createPlazaTerrainCanvas,
   LobbyWorldState,
   renderLobbyWorld,
   renderPlazaMinimap,
+  resolveGuardPromptDecline,
+  resolveGuardPromptPayFine,
   stepLobbyWorld,
   triggerLobbyFlameBurst,
   triggerLobbyRoar,
+  triggerLobbyTailStab,
 } from '../game/lobbyCanvas';
 import { createLobbyAiDragons, LOBBY_ZONES } from '../game/lobbyData';
 import { computeRandomOppositeEvadeAngle } from '../game/abilities';
@@ -51,6 +66,7 @@ import { drawCuteDragon } from '../game/renderer';
 import {
   ActiveChallenge,
   ChatMessage,
+  DailyChallengeEvent,
   DragonPalette,
   DragonPatternId,
   DragonSocialRecord,
@@ -80,15 +96,29 @@ interface HomeCenterViewProps {
     dragonId: string,
     updater: (prev: DragonSocialRecord) => DragonSocialRecord
   ) => void;
-onToggleMute: () => void;
+  onToggleMute: () => void;
   onAddScales: (amount: number) => void;
   onAddXp: (amount: number) => void;
   onOpenDressingRoom: () => void;
   onOpenShop: () => void;
   onOpenCozyHome: () => void;
   onOpenHatchery?: () => void;
+  onOpenPlayroom?: () => void;
   onOpenTrainingHall?: () => void;
+  onOpenArmory?: () => void;
+  onOpenAlchemist?: () => void;
+  onOpenTavern?: () => void;
+  onOpenDailyChallenges?: () => void;
+  dailyChallengesClaimable?: number;
+  onChallengeEvent?: (event: DailyChallengeEvent, amount?: number) => void;
   onLaunchFlameHopper?: () => void;
+  onReincarnate?: () => { cosmetic: CosmeticItemDef; allOwnedBonus: boolean } | void;
+  accountUsername?: string | null;
+  cozyHomeConfig?: CozyHomeConfig;
+  fountainLastClaimDate?: string | null;
+  onClaimFountain?: (dayKey: string) => void;
+  onOpenAccount?: () => void;
+  suppressHotkeys?: boolean;
   onLaunchMinigame: (game: MinigameId, rival: LobbyAiDragon | null) => void;
 }
 interface DragonChatApiResponse {
@@ -129,6 +159,7 @@ const MINIGAME_META: Array<{
   { id: 'crowntag', label: 'Crown Tag Frenzy', shortLabel: 'Crown Tag', biome: 'Blossom Bazaar', colorClass: 'text-amber-400' },
   { id: 'gemrush', label: 'Gem Rush Relay', shortLabel: 'Gem Rush', biome: 'Crystal Ruins', colorClass: 'text-violet-300' },
   { id: 'elderboss', label: 'Elder Siege Raid', shortLabel: 'Elder Siege', biome: 'Crystal Ruins', colorClass: 'text-fuchsia-300' },
+  { id: 'flamehopper', label: 'The Flame Hopper', shortLabel: 'Hopper', biome: 'North Gateway', colorClass: 'text-orange-400' },
 ];
 
 function computeTypingDelayMs(text: string, archetype?: LobbyAiDragon['archetype']): number {
@@ -156,14 +187,6 @@ function getLocalDayKey(date: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
-function loadFountainLastClaimDate(): string | null {
-  try {
-    return localStorage.getItem(FOUNTAIN_LAST_CLAIMED_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-
 export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
   playerName,
   playerPalette,
@@ -185,9 +208,24 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
   onAddXp,
   onOpenDressingRoom,
   onOpenShop,
+  onOpenCozyHome,
   onOpenHatchery = () => {},
+  onOpenPlayroom = () => {},
   onOpenTrainingHall = () => {},
-  onLaunchFlameHopper = () => {},
+  onOpenArmory = () => {},
+  onOpenAlchemist = () => {},
+  onOpenTavern = () => {},
+  onOpenDailyChallenges = () => {},
+  dailyChallengesClaimable = 0,
+  onChallengeEvent,
+  onLaunchFlameHopper,
+  onReincarnate,
+  accountUsername = null,
+  cozyHomeConfig,
+  fountainLastClaimDate = null,
+  onClaimFountain,
+  onOpenAccount,
+  suppressHotkeys = false,
   onLaunchMinigame,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -220,9 +258,38 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
   const [plazaChatOpen, setPlazaChatOpen] = useState<boolean>(false);
   const [gamesMenuOpen, setGamesMenuOpen] = useState<boolean>(false);
   const [popupNotices, setPopupNotices] = useState<PopupNotice[]>([]);
-  const [fountainLastClaimDate, setFountainLastClaimDate] = useState<string | null>(() =>
-    loadFountainLastClaimDate()
-  );
+  const lastUiSyncRef = useRef<number>(0);
+  const lastStatusSyncRef = useRef<number>(0);
+  const passiveXpAccumRef = useRef<number>(0);
+  const onAddScalesRef = useRef(onAddScales);
+  onAddScalesRef.current = onAddScales;
+  const onAddXpRef = useRef(onAddXp);
+  onAddXpRef.current = onAddXp;
+  const onChallengeEventRef = useRef(onChallengeEvent);
+  onChallengeEventRef.current = onChallengeEvent;
+  const [inPrison, setInPrison] = useState<boolean>(false);
+  const [prisonFinePaid, setPrisonFinePaid] = useState<number>(60);
+  const [wantedInfo, setWantedInfo] = useState<{ level: number; timer: number }>({
+    level: 0,
+    timer: 0,
+  });
+  const [guardNotice, setGuardNotice] = useState<string | null>(null);
+  const [guardPrompt, setGuardPrompt] = useState<{
+    active: boolean;
+    fine: number;
+    reason: string;
+  }>({ active: false, fine: 15, reason: '' });
+  const [guardStatusInfo, setGuardStatusInfo] = useState<{
+    state: 'idle' | 'dispatching' | 'chasing' | 'prompt' | 'hostile' | 'safe';
+    responseTimer: number;
+    guardsLeft: number;
+    playerHp: number;
+    playerMaxHp: number;
+  }>({ state: 'idle', responseTimer: 0, guardsLeft: 0, playerHp: 120, playerMaxHp: 120 });
+  const inPrisonRef = useRef<boolean>(false);
+  inPrisonRef.current = inPrison;
+  const suppressHotkeysRef = useRef<boolean>(suppressHotkeys);
+  suppressHotkeysRef.current = suppressHotkeys;
   const [todayDayKey, setTodayDayKey] = useState<string>(() => getLocalDayKey());
   const fountainClaimedToday = fountainLastClaimDate === todayDayKey;
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -340,8 +407,9 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
       hoveredDragonId: null,
       selectedDragonId: null,
       nearbyZone: null,
+      cozyConfig: cozyHomeConfig,
       fountainClaimedToday,
-      guards: [],
+      guards: createInitialLobbyGuards(),
       floatingTexts: [],
       wantedTimer: 0,
       bountyLevel: 0,
@@ -349,15 +417,38 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
       captureNotice: null,
       captureNoticeTimer: 0,
       reinforceTimer: 0,
+      guardHitGraceTimer: 0,
+      guardState: 'idle',
+      guardResponseTimer: 0,
+      guardFineAmount: 15,
+      guardPromptActive: false,
+      guardPromptReason: '',
+      playerGuardInvuln: 0,
+      playerIsMaxLevel: levelProgress.isMaxLevel,
       onChallengeEvent: (ev, amt) => {
-        // daily challenge event trigger
+        onChallengeEventRef.current?.(ev, amt);
       },
       onGuardDefeatedReward: (scalesReward, xpReward) => {
-        onAddScales(scalesReward);
-        onAddXp(xpReward);
+        onAddScalesRef.current(scalesReward);
+        onAddXpRef.current(xpReward);
       },
       onCapturedFine: () => {
         onAddScales(-15);
+      },
+      onPeacefulFine: (smallFine) => {
+        onAddScales(-smallFine);
+      },
+      onArrestToPrison: (escalatedFine) => {
+        onAddScales(-escalatedFine);
+        keysPressedRef.current.clear();
+        wheelOpenRef.current = false;
+        setEmojiWheelOpen(false);
+        setHoveredEmote(null);
+        setSelectedDragonId(null);
+        setPlazaChatOpen(false);
+        setGamesMenuOpen(false);
+        setPrisonFinePaid(escalatedFine);
+        setInPrison(true);
       },
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -379,6 +470,12 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
     }
   }, [fountainClaimedToday]);
 
+  useEffect(() => {
+    if (lobbyRef.current && cozyHomeConfig) {
+      lobbyRef.current.cozyConfig = cozyHomeConfig;
+    }
+  }, [cozyHomeConfig]);
+
   // Update player look/cosmetics/name seamlessly without resetting Courtyard positions!
   useEffect(() => {
     const lobby = lobbyRef.current;
@@ -397,6 +494,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
     lobby.player.radius = levelProgress.courtyardRadius;
     lobby.player.level = levelProgress.level;
     lobby.player.titleTag = getDragonTier(levelProgress.courtyardRadius);
+    lobby.playerIsMaxLevel = levelProgress.isMaxLevel;
   }, [
     playerName,
     playerPalette,
@@ -408,6 +506,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
     bestBattleScore,
     levelProgress.courtyardRadius,
     levelProgress.level,
+    levelProgress.isMaxLevel,
   ]);
 
   // Trigger visible dragon growth celebration in Courtyard when player levels up!
@@ -477,12 +576,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
           });
           return;
         }
-        try {
-          localStorage.setItem(FOUNTAIN_LAST_CLAIMED_STORAGE_KEY, currentDay);
-        } catch {
-          // ignore storage errors
-        }
-        setFountainLastClaimDate(currentDay);
+        onClaimFountain?.(currentDay);
         if (lobbyRef.current) {
           lobbyRef.current.fountainClaimedToday = true;
           lobbyRef.current.playerSpeechBubble = 'Scooped +10 Daily Scales!';
@@ -491,19 +585,32 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
         soundFX.playGem();
         onAddScales(10);
         onAddXp(35);
+        onChallengeEventRef.current?.('fountain_scoop', 1);
       } else if (zone.id === 'cozy_home') {
-      onOpenDressingRoom();
+        onOpenCozyHome();
       } else if (zone.id === 'hatchery') {
         onOpenHatchery();
+      } else if (zone.id === 'playroom') {
+        onOpenPlayroom();
       } else if (zone.id === 'training') {
         onOpenTrainingHall();
-      } else if (zone.id === 'flamehopper') {
-        onLaunchFlameHopper();
+      } else if (zone.id === 'armory') {
+        onOpenArmory();
+      } else if (zone.id === 'alchemist') {
+        onOpenAlchemist();
+      } else if (zone.id === 'tavern') {
+        onOpenTavern();
+      } else if (zone.id === 'flamehopper' || zone.id === 'flame_hopper') {
+        if (onLaunchFlameHopper) {
+          onLaunchFlameHopper();
+        } else {
+          onLaunchMinigame('flamehopper', null);
+        }
       } else if (zone.id === 'portal') {
         const lobby = lobbyRef.current;
         if (lobby) {
-          lobby.player.x = ZONE_XY.portal.x;
-          lobby.player.y = ZONE_XY.portal.y + 130;
+          lobby.player.x = zone.x;
+          lobby.player.y = zone.y + 130;
           lobby.player.speed = 0;
           lobby.player.speechBubble = 'Whoosh! The portal sparkles... you are home!';
           lobby.player.speechTimer = 3.4;
@@ -525,22 +632,6 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
           }
         }
         soundFX.playGem();
-      } else if (zone.id === 'armory') {
-        pushPopupNotice({
-          dragonId: 'armory-notice',
-          dragonName: 'Royal Armory',
-          dragonColor: '#38BDF8',
-          text: 'Royal Armory & Guard Barracks: Elite halberds and shield racks inspected!',
-          isDm: false,
-        });
-      } else if (zone.id === 'alchemist') {
-        pushPopupNotice({
-          dragonId: 'alch-notice',
-          dragonName: "Alchemist's Sanctum",
-          dragonColor: '#C084FC',
-          text: "Alchemist's Sanctum: Mystical flame elixirs are brewing! Boost your flight speed next match.",
-          isDm: false,
-        });
       } else {
         onLaunchMinigame(zone.id as MinigameId, null);
       }
@@ -548,17 +639,72 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
     [
       onLaunchMinigame,
       onOpenDressingRoom,
-         onOpenShop,
-    onAddScales,
+      onOpenShop,
+      onOpenCozyHome,
+      onAddScales,
       onAddXp,
       fountainLastClaimDate,
+      onClaimFountain,
       todayDayKey,
       pushPopupNotice,
       onOpenHatchery,
+      onOpenPlayroom,
       onOpenTrainingHall,
+      onOpenArmory,
+      onOpenAlchemist,
+      onOpenTavern,
       onLaunchFlameHopper,
     ]
   );
+
+  const handleActivateSphere = useCallback(() => {
+    const lobby = lobbyRef.current;
+    if (!lobby || !lobby.sphereOfLife?.active || !levelProgress.isMaxLevel) return;
+    if (!lobby.sphereOfLife.nearPlayer) {
+      lobby.playerSpeechBubble = 'Fly closer to the Sphere of Life to reincarnate!';
+      lobby.playerSpeechTimer = 2.6;
+      return;
+    }
+
+    const sx = lobby.sphereOfLife.x;
+    const sy = lobby.sphereOfLife.y;
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * Math.PI * 2;
+      const spd = 90 + Math.random() * 140;
+      lobby.ambientParticles.push({
+        x: sx,
+        y: sy,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        r: 3.5 + Math.random() * 3,
+        color: i % 3 === 0 ? '#FEF08A' : i % 3 === 1 ? '#34D399' : '#E879F9',
+        alpha: 0.96,
+        life: 0.9,
+        maxLife: 0.9,
+      });
+    }
+    lobby.sphereOfLife = undefined;
+    lobby.playerIsMaxLevel = false;
+
+    const reward = onReincarnate?.();
+    soundFX.playChest();
+    lobby.player.eatFlash = 0.85;
+    lobby.playerSpeechBubble = reward
+      ? `REINCARNATED! Unlocked ${reward.cosmetic.name}!`
+      : 'REINCARNATED via Sphere of Life!';
+    lobby.playerSpeechTimer = 4.5;
+    pushPopupNotice({
+      dragonId: 'sphere-reincarnate',
+      dragonName: 'Sphere of Life · Reborn!',
+      dragonColor: '#FDE047',
+      text: reward
+        ? reward.allOwnedBonus
+          ? `Reincarnated to Lv.1 with +350 Bonus Scales & ${reward.cosmetic.name}!`
+          : `Reincarnated to Lv.1 and unlocked ${reward.cosmetic.name}!`
+        : 'Reincarnated to Level 1 with a new rare cosmetic!',
+      isDm: false,
+    });
+  }, [levelProgress.isMaxLevel, onReincarnate, pushPopupNotice]);
 
   const triggerPlayerEmote = useCallback(
     (kind: 'wave' | 'heart' | 'flame' | 'dance' | 'gg' | 'roar') => {
@@ -584,46 +730,15 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
       lobby.playerSpeechTimer = 2.6;
 
       if (kind === 'flame') {
-        lobby.player.flameTrailTimer = 3.8;
-        lobby.scorchMarks.push({
-          x: lobby.player.x,
-          y: lobby.player.y,
-          radius: 14,
-          angle: lobby.player.angle,
-          life: 4.5,
-          maxLife: 4.5,
-          variant: 0,
-        });
-        soundFX.playFlame();
+        triggerLobbyFlameBurst(lobby);
+        lobby.playerSpeechBubble = meta.bubble;
+        lobby.playerSpeechTimer = 2.6;
       } else if (kind === 'roar') {
-        const bx = lobby.player.x + Math.cos(lobby.player.angle) * (lobby.player.radius * 0.8);
-        const by = lobby.player.y + Math.sin(lobby.player.angle) * (lobby.player.radius * 0.8);
-        lobby.energyBlasts.push({
-          x: bx,
-          y: by,
-          angle: lobby.player.angle,
-          radius: 26,
-          maxRadius: 310,
-          color: '#38BDF8',
-          life: 0.65,
-          maxLife: 0.65,
+        triggerLobbyRoar(lobby, (amt) => {
+          onAddScalesRef.current(amt);
         });
-        for (let i = 0; i < 16; i++) {
-          const spread = lobby.player.angle + (Math.random() - 0.5) * 1.15;
-          const spd = 220 + Math.random() * 190;
-          lobby.ambientParticles.push({
-            x: bx,
-            y: by,
-            vx: Math.cos(spread) * spd,
-            vy: Math.sin(spread) * spd,
-            r: 3 + Math.random() * 3,
-            color: i % 2 === 0 ? '#FEF08A' : '#38BDF8',
-            alpha: 0.95,
-            life: 0.65,
-            maxLife: 0.65,
-          });
-        }
-        soundFX.playRoar();
+        lobby.playerSpeechBubble = meta.bubble;
+        lobby.playerSpeechTimer = 2.6;
       } else {
         soundFX.playEmote();
       }
@@ -709,6 +824,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
     p.targetAngle = evadeAngle;
     p.eatFlash = 0.22;
     soundFX.playEvade();
+    onChallengeEventRef.current?.('use_evade', 1);
 
     for (let i = 0; i < 10; i++) {
       const ang = evadeAngle + Math.PI + (Math.random() - 0.5) * 1.1;
@@ -744,6 +860,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (inPrisonRef.current || suppressHotkeysRef.current) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       keysPressedRef.current.add(e.code);
@@ -773,12 +890,23 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
         }
         return;
       }
+      if (e.code === 'KeyC' && !e.repeat) {
+        const lobby = lobbyRef.current;
+        if (lobby) {
+          triggerLobbyTailStab(lobby);
+        }
+        return;
+      }
       if (e.code === 'KeyQ' && !e.repeat) {
         triggerPlayerEvade();
         return;
       }
 
       if (e.code === 'Enter') {
+        if (lobbyRef.current?.sphereOfLife?.active && lobbyRef.current.sphereOfLife.nearPlayer) {
+          handleActivateSphere();
+          return;
+        }
         const z = lobbyRef.current?.nearbyZone;
         if (z) handleActivateZone(z);
       } else if (e.code === 'Digit1') {
@@ -830,7 +958,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [handleActivateZone, triggerPlayerEmote, triggerPlayerEvade]);
+  }, [handleActivateSphere, handleActivateZone, triggerPlayerEmote, triggerPlayerEvade]);
 
   // Zero-credit Proximity Interactions: nearby AI dragons notice your dragon and react!
   useEffect(() => {
@@ -895,7 +1023,216 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
     return () => window.clearInterval(timer);
   }, [pushPopupNotice]);
 
-  // Main Courtyard 60fps Loop + Radar Minimap render
+  // Shared Courtyard simulation tick (runs identically for 3D WebGL & 2D Canvas!)
+  const runCourtyardStep = useCallback(
+    (dt: number, now: number, mouseWorldX: number, mouseWorldY: number) => {
+      const lobby = lobbyRef.current;
+      if (!lobby || inPrisonRef.current) return;
+      if (suppressHotkeysRef.current) {
+        keysPressedRef.current.clear();
+      }
+
+      const keys = keysPressedRef.current;
+      let kx = 0;
+      let ky = 0;
+      if (keys.has('KeyW') || keys.has('ArrowUp')) ky -= 1;
+      if (keys.has('KeyS') || keys.has('ArrowDown')) ky += 1;
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) kx -= 1;
+      if (keys.has('KeyD') || keys.has('ArrowRight')) kx += 1;
+
+      let hovered: string | null = null;
+      for (const ai of lobby.aiDragons) {
+        if (Math.hypot(mouseWorldX - ai.x, mouseWorldY - ai.y) <= ai.radius * 1.45) {
+          hovered = ai.id;
+          break;
+        }
+      }
+      lobby.hoveredDragonId = hovered;
+
+      stepLobbyWorld(
+        lobby,
+        dt,
+        {
+          keyDirX: kx,
+          keyDirY: ky,
+          fly: keys.has('Space'),
+          boost: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+          cursorWorldX: mouseWorldX,
+          cursorWorldY: mouseWorldY,
+        },
+        (earned) => {
+          soundFX.playCoin();
+          onAddScalesRef.current(earned);
+          onAddXpRef.current(5);
+          onChallengeEventRef.current?.('collect_scales', earned);
+        }
+      );
+
+      const isMoving = lobby.player.speed > 25;
+      passiveXpAccumRef.current += dt * (isMoving ? 1 : 0.45);
+      if (passiveXpAccumRef.current >= 3.0) {
+        passiveXpAccumRef.current -= 3.0;
+        onAddXpRef.current(1);
+      }
+
+      if (now - lastUiSyncRef.current > 120) {
+        lastUiSyncRef.current = now;
+        setNearbyZone((prev) =>
+          prev?.id === lobby.nearbyZone?.id ? prev : lobby.nearbyZone
+        );
+
+        if (lobby.currentBiome !== lastBiomeRef.current) {
+          lastBiomeRef.current = lobby.currentBiome;
+          const biomeSubs: Record<string, string> = {
+            'Royal Courtyard': 'Central Hub & Fountain of Sparks',
+            'Sunmeadow Grasslands': 'Lush Wildflower Meadows & Crown Tag Plains',
+            'Emerald Whispering Hills': 'Stepped Green Hills, Waterfalls & Training Hall',
+            'Skycrown High Mountains': 'Snow-Capped Alpine Peaks & Frostglide Slalom',
+            'Redrock Grand Canyon': 'Towering Terracotta Mesas, Gorge & Lava Leap',
+            'Sunfire Scorched Desert': 'Golden Dunes, Palm Oases & Coin Shower',
+            'Ember Caldera': 'Volcanic Battle & Fireball Arenas',
+            'Frostpeak Glade': 'Sky Ring & Cloud Sanctuary Trials',
+            'Blossom Bazaar': 'Dressing Boutique & Dragon Scale Shop',
+            'Starlight Crystal Ruins': 'Arcane Gem Rush Shrine & Elder Raid',
+            'North Building Gateway': 'Dragon Training Academy & Flame Hopper (2D)',
+            'East Building Gateway': 'Royal Egg Hatchery & Dragonet Playroom',
+            'South Building Gateway': 'Cozy Hoard Lair & Wyrmhearth Tavern',
+            'West Building Gateway': 'Royal Guard Armory & Arcane Sanctum',
+            'North Outer Square': 'Northern Arcade Plaza & Lookouts',
+            'East Outer Square': 'Eastern Nursery Gardens',
+            'South Outer Square': 'Southern Cozy Terrace & Courtyard',
+            'West Outer Square': 'Western Guard Parade & Sanctum Yard',
+          };
+          setBiomeBanner({
+            name: lobby.currentBiome,
+            sub: biomeSubs[lobby.currentBiome] || 'Grand Citadel Wilds',
+          });
+          if (biomeBannerTimerRef.current) {
+            window.clearTimeout(biomeBannerTimerRef.current);
+          }
+          biomeBannerTimerRef.current = window.setTimeout(() => {
+            setBiomeBanner(null);
+          }, 2600);
+        }
+
+        if (!lobby.trackedTarget) {
+          setTrackedInfo((prev) => (prev ? null : prev));
+        }
+
+        const nextLevel = lobby.bountyLevel;
+        const nextTimer = Math.ceil(lobby.wantedTimer);
+        setWantedInfo((prev) =>
+          prev.level === nextLevel && prev.timer === nextTimer
+            ? prev
+            : { level: nextLevel, timer: nextTimer }
+        );
+        setGuardNotice((prev) =>
+          prev === lobby.captureNotice ? prev : lobby.captureNotice
+        );
+        const nextPromptActive = Boolean(lobby.guardPromptActive);
+        const nextFine = lobby.guardFineAmount ?? 15;
+        const nextReason = lobby.guardPromptReason || 'Disturbing the peace in the Courtyard';
+        if (nextPromptActive) {
+          keysPressedRef.current.clear();
+        }
+        setGuardPrompt((prev) =>
+          prev.active === nextPromptActive && prev.fine === nextFine && prev.reason === nextReason
+            ? prev
+            : { active: nextPromptActive, fine: nextFine, reason: nextReason }
+        );
+        const gState = lobby.guardState ?? 'idle';
+        const gResp = Math.ceil(lobby.guardResponseTimer ?? 0);
+        const gLeft = lobby.guards.length;
+        const pHp = Math.ceil(lobby.player.hp ?? 120);
+        const pMaxHp = Math.ceil(lobby.player.maxHp ?? 120);
+        setGuardStatusInfo((prev) =>
+          prev.state === gState &&
+          prev.responseTimer === gResp &&
+          prev.guardsLeft === gLeft &&
+          prev.playerHp === pHp &&
+          prev.playerMaxHp === pMaxHp
+            ? prev
+            : { state: gState, responseTimer: gResp, guardsLeft: gLeft, playerHp: pHp, playerMaxHp: pMaxHp }
+        );
+      }
+
+      if (now - lastStatusSyncRef.current > 700) {
+        lastStatusSyncRef.current = now;
+        setAiRoster((prev) =>
+          prev.map((d) => {
+            const live = lobby.aiDragons.find((a) => a.id === d.id);
+            return live && live.liveStatus !== d.liveStatus
+              ? { ...d, liveStatus: live.liveStatus }
+              : d;
+          })
+        );
+      }
+
+      const dpr = window.devicePixelRatio || 1;
+      const mini = minimapCanvasRef.current;
+      if (mini) {
+        const mctx = mini.getContext('2d');
+        const mSize = 112;
+        if (mctx) {
+          if (mini.width !== mSize * dpr || mini.height !== mSize * dpr) {
+            mini.width = mSize * dpr;
+            mini.height = mSize * dpr;
+          }
+          mctx.save();
+          mctx.scale(dpr, dpr);
+          renderPlazaMinimap(mctx, mSize, lobby);
+          mctx.restore();
+        }
+      }
+
+      const avatar = avatarCanvasRef.current;
+      if (avatar) {
+        const actx = avatar.getContext('2d');
+        const aSize = 52;
+        if (actx) {
+          if (avatar.width !== aSize * dpr || avatar.height !== aSize * dpr) {
+            avatar.width = aSize * dpr;
+            avatar.height = aSize * dpr;
+          }
+          actx.save();
+          actx.scale(dpr, dpr);
+          actx.clearRect(0, 0, aSize, aSize);
+          const avBg = actx.createRadialGradient(
+            aSize / 2,
+            aSize / 2,
+            4,
+            aSize / 2,
+            aSize / 2,
+            aSize * 0.72
+          );
+          avBg.addColorStop(0, '#1E293B');
+          avBg.addColorStop(1, '#0F172A');
+          actx.fillStyle = avBg;
+          actx.fillRect(0, 0, aSize, aSize);
+          drawCuteDragon(
+            actx,
+            {
+              ...lobby.player,
+              x: aSize / 2 + 1,
+              y: aSize / 2 + 2,
+              angle: -0.32,
+              targetAngle: -0.32,
+              radius: 13.5,
+              isBoosting: false,
+              eatFlash: 0,
+            },
+            lobby.time,
+            true,
+            'self'
+          );
+          actx.restore();
+        }
+      }
+    },
+    []
+  );
+
+  // Main Courtyard 60fps Loop
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -904,9 +1241,6 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
 
     let animId = 0;
     let lastTime = performance.now();
-    let lastUiSync = 0;
-    let lastStatusSync = 0;
-    let passiveXpAccum = 0;
 
     const frame = (now: number) => {
       const dt = Math.min(0.05, (now - lastTime) / 1000);
@@ -921,156 +1255,14 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
       }
 
       const lobby = lobbyRef.current;
-      if (lobby) {
-        const keys = keysPressedRef.current;
-        let kx = 0;
-        let ky = 0;
-        if (keys.has('KeyW') || keys.has('ArrowUp')) ky -= 1;
-        if (keys.has('KeyS') || keys.has('ArrowDown')) ky += 1;
-        if (keys.has('KeyA') || keys.has('ArrowLeft')) kx -= 1;
-        if (keys.has('KeyD') || keys.has('ArrowRight')) kx += 1;
-
+      if (lobby && !inPrisonRef.current) {
         const mouseWorldX = lobby.cameraX + (pointerScreenRef.current.x - vw / 2);
         const mouseWorldY = lobby.cameraY + (pointerScreenRef.current.y - vh / 2);
-
-        let hovered: string | null = null;
-        for (const ai of lobby.aiDragons) {
-          if (Math.hypot(mouseWorldX - ai.x, mouseWorldY - ai.y) <= ai.radius * 1.45) {
-            hovered = ai.id;
-            break;
-          }
-        }
-        lobby.hoveredDragonId = hovered;
-
-        stepLobbyWorld(
-          lobby,
-          dt,
-          {
-            keyDirX: kx,
-            keyDirY: ky,
-            boost: keys.has('Space') || keys.has('ShiftLeft'),
-          },
-          (earned) => {
-            soundFX.playCoin();
-            onAddScales(earned);
-            onAddXp(5);
-          }
-        );
-
-        // Slowly earn passive EXP while exploring or relaxing in the Courtyard
-        const isMoving = lobby.player.speed > 25;
-        passiveXpAccum += dt * (isMoving ? 1 : 0.45);
-        if (passiveXpAccum >= 3.0) {
-          passiveXpAccum -= 3.0;
-          onAddXp(1);
-        }
-
-        if (now - lastUiSync > 120) {
-          lastUiSync = now;
-          setNearbyZone((prev) =>
-            prev?.id === lobby.nearbyZone?.id ? prev : lobby.nearbyZone
-          );
-
-          // Biome Transition Discovery Banner
-          if (lobby.currentBiome !== lastBiomeRef.current) {
-            lastBiomeRef.current = lobby.currentBiome;
-            const biomeSubs: Record<string, string> = {
-              'Royal Courtyard': 'Central Hub & Fountain of Sparks',
-              'Ember Caldera': 'Volcanic Battle & Fireball Arenas',
-              'Frostpeak Glade': 'Sky Ring & Cloud Sanctuary Trials',
-              'Blossom Bazaar': 'Dressing Boutique & Dragon Scale Shop',
-              'Starlight Crystal Ruins': 'Arcane Gem Rush Shrine',
-            };
-            setBiomeBanner({
-              name: lobby.currentBiome,
-              sub: biomeSubs[lobby.currentBiome] || '5-Biome Courtyard',
-            });
-            if (biomeBannerTimerRef.current) {
-              window.clearTimeout(biomeBannerTimerRef.current);
-            }
-            biomeBannerTimerRef.current = window.setTimeout(() => {
-              setBiomeBanner(null);
-            }, 2600);
-          }
-
-          // Clear tracked target badge if auto-cleared on arrival
-          if (!lobby.trackedTarget) {
-            setTrackedInfo((prev) => (prev ? null : prev));
-          }
-        }
-
-        if (now - lastStatusSync > 700) {
-          lastStatusSync = now;
-          setAiRoster((prev) =>
-            prev.map((d) => {
-              const live = lobby.aiDragons.find((a) => a.id === d.id);
-              return live && live.liveStatus !== d.liveStatus
-                ? { ...d, liveStatus: live.liveStatus }
-                : d;
-            })
-          );
-        }
-
+        runCourtyardStep(dt, now, mouseWorldX, mouseWorldY);
         ctx.save();
         ctx.scale(dpr, dpr);
         renderLobbyWorld(ctx, vw, vh, lobby);
         ctx.restore();
-
-        // Render Courtyard Radar Minimap
-        const mini = minimapCanvasRef.current;
-        if (mini) {
-          const mctx = mini.getContext('2d');
-          const mSize = 112;
-          if (mctx) {
-            if (mini.width !== mSize * dpr || mini.height !== mSize * dpr) {
-              mini.width = mSize * dpr;
-              mini.height = mSize * dpr;
-            }
-            mctx.save();
-            mctx.scale(dpr, dpr);
-            renderPlazaMinimap(mctx, mSize, lobby);
-            mctx.restore();
-          }
-        }
-
-        // Render Live Player Dragon Portrait in Top-Left HUD
-        const avatar = avatarCanvasRef.current;
-        if (avatar) {
-          const actx = avatar.getContext('2d');
-          const aSize = 52;
-          if (actx) {
-            if (avatar.width !== aSize * dpr || avatar.height !== aSize * dpr) {
-              avatar.width = aSize * dpr;
-              avatar.height = aSize * dpr;
-            }
-            actx.save();
-            actx.scale(dpr, dpr);
-            actx.clearRect(0, 0, aSize, aSize);
-            const avBg = actx.createRadialGradient(aSize / 2, aSize / 2, 4, aSize / 2, aSize / 2, aSize * 0.72);
-            avBg.addColorStop(0, '#1E293B');
-            avBg.addColorStop(1, '#0F172A');
-            actx.fillStyle = avBg;
-            actx.fillRect(0, 0, aSize, aSize);
-
-            drawCuteDragon(
-              actx,
-              {
-                ...lobby.player,
-                x: aSize / 2 + 1,
-                y: aSize / 2 + 2,
-                angle: -0.32,
-                targetAngle: -0.32,
-                radius: 13.5,
-                isBoosting: false,
-                eatFlash: 0,
-              },
-              lobby.time,
-              true,
-              'self'
-            );
-            actx.restore();
-          }
-        }
       }
 
       animId = requestAnimationFrame(frame);
@@ -1078,7 +1270,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
 
     animId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(animId);
-  }, [onAddScales, onAddXp]);
+  }, [runCourtyardStep]);
 
   // Autonomous Popup Messages + Length-Based Typing + Bot-to-Bot Challenge Acceptance!
   useEffect(() => {
@@ -1446,7 +1638,13 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
         }),
       });
 
-      const payload = await res.json();
+      const rawText = await res.text();
+      let payload: any = {};
+      try {
+        payload = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        payload = {};
+      }
       if (!res.ok) {
         throw new Error(payload.error || `Server error (${res.status})`);
       }
@@ -1730,6 +1928,35 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
     onUpdateSocialRecord(dragonId, (prev) => ({ ...prev, friendStatus: 'none' }));
   };
 
+  const handleWorldClick = useCallback(
+    (wx: number, wy: number) => {
+      const lobby = lobbyRef.current;
+      if (!lobby) return;
+      if (
+        lobby.sphereOfLife?.active &&
+        Math.hypot(wx - lobby.sphereOfLife.x, wy - lobby.sphereOfLife.y) <=
+          lobby.sphereOfLife.radius * 2.1
+      ) {
+        handleActivateSphere();
+        return;
+      }
+      for (const ai of lobby.aiDragons) {
+        if (Math.hypot(wx - ai.x, wy - ai.y) <= ai.radius * 1.45) {
+          setSelectedDragonId(ai.id);
+          setChatError(null);
+          return;
+        }
+      }
+      for (const z of LOBBY_ZONES) {
+        if (Math.hypot(wx - z.x, wy - z.y) <= z.radius) {
+          handleActivateZone(z);
+          return;
+        }
+      }
+    },
+    [handleActivateSphere, handleActivateZone]
+  );
+
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const lobby = lobbyRef.current;
     if (!lobby) return;
@@ -1737,21 +1964,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
     const vh = window.innerHeight;
     const wx = lobby.cameraX + (e.clientX - vw / 2);
     const wy = lobby.cameraY + (e.clientY - vh / 2);
-
-    for (const ai of lobby.aiDragons) {
-      if (Math.hypot(wx - ai.x, wy - ai.y) <= ai.radius * 1.45) {
-        setSelectedDragonId(ai.id);
-        setChatError(null);
-        return;
-      }
-    }
-
-    for (const z of LOBBY_ZONES) {
-      if (Math.hypot(wx - z.x, wy - z.y) <= z.radius) {
-        handleActivateZone(z);
-        return;
-      }
-    }
+    handleWorldClick(wx, wy);
   };
 
   const handleToggleTrackDragon = useCallback((ai: LobbyAiDragon) => {
@@ -1772,11 +1985,11 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
     const lobby = lobbyRef.current;
     if (!lobby) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const wx = ((e.clientX - rect.left) / rect.width) * PLAZA_WIDTH;
-    const wy = ((e.clientY - rect.top) / rect.height) * PLAZA_HEIGHT;
+    const wx = CITADEL_WORLD_MIN + ((e.clientX - rect.left) / rect.width) * CITADEL_WORLD_SPAN;
+    const wy = CITADEL_WORLD_MIN + ((e.clientY - rect.top) / rect.height) * CITADEL_WORLD_SPAN;
 
     let bestZone: LobbyZone | null = null;
-    let bestZDist = 520;
+    let bestZDist = 1400;
     for (const z of LOBBY_ZONES) {
       const d = Math.hypot(z.x - wx, z.y - wy);
       if (d < bestZDist) {
@@ -1786,7 +1999,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
     }
 
     let bestAi: LobbyAiDragon | null = null;
-    let bestAiDist = 340;
+    let bestAiDist = 900;
     for (const ai of lobby.aiDragons) {
       const d = Math.hypot(ai.x - wx, ai.y - wy);
       if (d < bestAiDist) {
@@ -1835,7 +2048,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
       {/* Top Navigation & Courtyard Header */}
       <header className="fixed top-4 left-4 right-4 z-10 flex flex-wrap items-center justify-between gap-3 pointer-events-none">
         {/* Online RPG Character Portrait Frame + Level/EXP + Dressing Room & Scale Shop */}
-        <div className="pointer-events-auto flex items-center gap-3.5 bg-slate-950/90 backdrop-blur-md border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-slate-100 shadow-lg">
+        <div className="pointer-events-auto flex items-center gap-3.5 bg-slate-950/92 border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-slate-100 shadow-lg">
           <button
             type="button"
             onClick={onOpenDressingRoom}
@@ -1865,6 +2078,19 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
                   {bestBattleScore.toLocaleString()}
                 </span>
               </span>
+              {accountUsername && (
+                <>
+                  <span className="text-slate-600" aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={onOpenAccount}
+                    title="Manage signed-in account"
+                    className="font-semibold text-sky-300 hover:text-sky-200 cursor-pointer truncate max-w-[110px]"
+                  >
+                    @{accountUsername}
+                  </button>
+                </>
+              )}
             </div>
             <div className="mt-1.5">
               <div className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5 font-mono-num">
@@ -1902,6 +2128,29 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
             </button>
             <button
               type="button"
+              onClick={onOpenDailyChallenges}
+              className="relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <ListChecks className="w-3.5 h-3.5 text-amber-300" />
+              Quests
+              {dailyChallengesClaimable > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-emerald-400 text-slate-950 font-mono-num text-[10px] font-bold">
+                  {dailyChallengesClaimable}
+                </span>
+              )}
+            </button>
+            {onOpenAccount && (
+              <button
+                type="button"
+                onClick={onOpenAccount}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-sky-200 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-sky-300" />
+                Account
+              </button>
+            )}
+            <button
+              type="button"
               onClick={onToggleMute}
               className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
               aria-label={isMuted ? 'Unmute' : 'Mute'}
@@ -1911,7 +2160,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
           </div>
         </div>
 
-        {/* Minigame Quick Launch + All 6 Minigames Menu */}
+        {/* Minigame Quick Launch + All Minigames Menu */}
         <div className="pointer-events-auto relative flex items-center gap-2 bg-slate-950/88 backdrop-blur-md border border-slate-700/80 rounded-xl p-1.5 shadow-lg">
           <button
             type="button"
@@ -1927,12 +2176,12 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
           >
             <Gamepad2 className="w-3.5 h-3.5 text-sky-300" />
-            Minigames (6)
+            Minigames ({MINIGAME_META.length})
             <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
           </button>
 
           {gamesMenuOpen && (
-            <div className="absolute right-0 top-12 w-72 bg-slate-900 border border-slate-700 rounded-xl p-2 shadow-2xl space-y-1 z-30">
+            <div className="absolute right-0 top-12 w-72 max-h-[70vh] overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl p-2 shadow-2xl space-y-1 z-30">
               {MINIGAME_META.map((mg) => (
                 <button
                   key={mg.id}
@@ -1946,10 +2195,15 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
                   <div className="flex items-center gap-2">
                     {mg.id === 'battle' && <Swords className="w-4 h-4 text-amber-300" />}
                     {mg.id === 'fireball' && <Flame className="w-4 h-4 text-orange-400" />}
+                    {mg.id === 'lavaleap' && <Flame className="w-4 h-4 text-red-400" />}
                     {mg.id === 'rings' && <Wind className="w-4 h-4 text-sky-400" />}
                     {mg.id === 'cloudseek' && <Cloud className="w-4 h-4 text-blue-300" />}
+                    {mg.id === 'frostglide' && <Snowflake className="w-4 h-4 text-cyan-300" />}
                     {mg.id === 'coins' && <Sparkles className="w-4 h-4 text-emerald-400" />}
+                    {mg.id === 'crowntag' && <Crown className="w-4 h-4 text-amber-400" />}
                     {mg.id === 'gemrush' && <Gem className="w-4 h-4 text-violet-400" />}
+                    {mg.id === 'elderboss' && <Skull className="w-4 h-4 text-fuchsia-400" />}
+                    {mg.id === 'flamehopper' && <Flame className="w-4 h-4 text-amber-400" />}
                     <div>
                       <div className={`text-xs font-bold ${mg.colorClass}`}>{mg.label}</div>
                       <div className="text-[10px] text-slate-400">{mg.biome}</div>
@@ -2089,8 +2343,107 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
         </div>
       )}
 
+      {/* Wanted Status & Guard Citation Notice */}
+      {(wantedInfo.level > 0 || guardNotice || guardStatusInfo.state === 'hostile') && !inPrison && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none max-w-lg w-[92vw]">
+          {guardStatusInfo.state === 'hostile' ? (
+            <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-red-950/94 border border-red-500/80 shadow-lg text-xs text-red-100">
+              <Swords className="w-3.5 h-3.5 text-red-300 shrink-0" />
+              <span className="font-bold text-red-300">
+                GUARD BATTLE · {guardStatusInfo.guardsLeft} left
+              </span>
+              <span className="font-mono-num text-red-100">
+                HP {guardStatusInfo.playerHp}/{guardStatusInfo.playerMaxHp}
+              </span>
+              <span className="text-red-200/80 hidden sm:inline">
+                · Win = Safe · Lose = Prison
+              </span>
+            </div>
+          ) : wantedInfo.level > 0 ? (
+            <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-amber-950/92 border border-amber-400/75 shadow-lg text-xs text-amber-100">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="font-bold text-amber-300">
+                WANTED Lv.{wantedInfo.level}
+              </span>
+              {guardStatusInfo.state === 'dispatching' ? (
+                <span className="font-mono-num text-amber-200">
+                  Guards arriving in {guardStatusInfo.responseTimer}s…
+                </span>
+              ) : (
+                <>
+                  <span className="font-mono-num text-amber-200/90">{wantedInfo.timer}s</span>
+                  <span className="text-amber-100/80 hidden sm:inline">
+                    · Caught = Pay Fine or Fight
+                  </span>
+                </>
+              )}
+            </div>
+          ) : null}
+          {guardNotice && (
+            <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-slate-950/92 border border-slate-600/80 shadow-lg text-xs text-slate-100 text-center">
+              <Shield className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+              <span>{guardNotice}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Royal Guard Confrontation Popup: Pay Fine vs Decline & Fight */}
+      {guardPrompt.active && !inPrison && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4">
+          <div className="max-w-sm w-full rounded-2xl bg-slate-950/96 border-2 border-amber-400/80 p-5 shadow-2xl text-slate-100">
+            <div className="flex items-center gap-2.5 mb-2">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/60 flex items-center justify-center text-amber-300 shrink-0">
+                <Shield className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-display font-bold text-base text-amber-300 leading-tight">
+                  Royal Guard Halt!
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {guardPrompt.reason}
+                </div>
+              </div>
+            </div>
+            <p className="text-xs text-slate-200 leading-relaxed mb-4">
+              The Royal Guards caught up to you and demand a{' '}
+              <strong className="text-amber-300 font-mono-num">
+                {guardPrompt.fine} Scales
+              </strong>{' '}
+              fine. Pay to clear your name, or decline and fight them off—if you defeat all guards, you&apos;re safe; if you lose, you go to Dragon Prison.
+            </p>
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const lobby = lobbyRef.current;
+                  if (lobby) resolveGuardPromptPayFine(lobby);
+                  setGuardPrompt((p) => ({ ...p, active: false }));
+                  keysPressedRef.current.clear();
+                }}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer transition-colors"
+              >
+                Pay Fine (-{guardPrompt.fine})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const lobby = lobbyRef.current;
+                  if (lobby) resolveGuardPromptDecline(lobby);
+                  setGuardPrompt((p) => ({ ...p, active: false }));
+                  keysPressedRef.current.clear();
+                }}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs cursor-pointer transition-colors"
+              >
+                Decline &amp; Fight
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Cinematic MMO Zone Discovery Banner */}
-      {biomeBanner && !nearbyZone && (
+      {biomeBanner && !nearbyZone && wantedInfo.level === 0 && !guardNotice && (
         <div className="fixed top-20 left-1/2 -translate-x-1/2 z-10 pointer-events-none text-center">
           <div className="bg-slate-950/88 backdrop-blur-md border border-slate-700/80 rounded-xl px-5 py-2 shadow-xl">
             <div className="font-display text-sm font-bold text-amber-300">
@@ -2165,7 +2518,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
         )}
 
         <div className="flex items-end gap-2.5">
-          <div className="bg-slate-950/88 backdrop-blur-md border border-slate-700/80 rounded-xl p-1.5 shadow-xl">
+          <div className="bg-slate-950/92 border border-slate-700/80 rounded-xl p-1.5 shadow-xl">
             <canvas
               ref={minimapCanvasRef}
               onClick={handleMinimapClick}
@@ -2177,22 +2530,32 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
             </div>
           </div>
 
-          <div className="bg-slate-950/88 backdrop-blur-md border border-slate-700/80 rounded-xl px-3 py-2 shadow-xl flex flex-col gap-1.5">
+          <div className="bg-slate-950/92 border border-slate-700/80 rounded-xl px-3 py-2 shadow-xl flex flex-col gap-1.5">
             <div className="flex items-center gap-1.5 text-[11px] text-slate-200 font-medium whitespace-nowrap">
               <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono-num text-[10px] text-amber-300">
                 WASD
               </span>
-              <span>Fly</span>
+              <span>Move</span>
               <span className="text-slate-600" aria-hidden="true">·</span>
               <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono-num text-[10px] text-sky-300">
                 Space
+              </span>
+              <span>Fly</span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono-num text-[10px] text-indigo-300">
+                Shift
               </span>
               <span>Boost</span>
               <span className="text-slate-600" aria-hidden="true">·</span>
               <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono-num text-[10px] text-cyan-300">
                 Q
               </span>
-              <span>Evade</span>
+              <span>Dodge</span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono-num text-[10px] text-emerald-300">
+                C
+              </span>
+              <span>Stab</span>
             </div>
             <div className="flex items-center gap-1.5 text-[11px] text-slate-200 font-medium whitespace-nowrap">
               <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono-num text-[10px] text-yellow-300">
@@ -2222,7 +2585,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
 
       {/* Bottom-Left: Courtyard Speech & Popup Feed */}
       <div className="fixed bottom-4 left-4 z-10 w-[330px] sm:w-[360px] max-w-[calc(100vw-2rem)]">
-        <div className="bg-slate-950/88 backdrop-blur-md border border-slate-700/80 rounded-xl shadow-xl overflow-hidden text-slate-100">
+        <div className="bg-slate-950/92 border border-slate-700/80 rounded-xl shadow-xl overflow-hidden text-slate-100">
           <div className="flex items-center justify-between px-3.5 py-2 border-b border-slate-800">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300">
               <MessageCircle className="w-3.5 h-3.5" />
@@ -2468,7 +2831,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
                 </div>
               ) : (
                 <p className="text-[11px] text-slate-400 leading-snug">
-                  Challenge {selectedDragon.name} to any of the 6 minigames or send a Courtyard dare! Responses appear as Courtyard popups.
+                  Challenge {selectedDragon.name} to any of the {MINIGAME_META.length} minigames or send a Courtyard dare! Responses appear as Courtyard popups.
                 </p>
               )}
 
@@ -2686,7 +3049,17 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
                                         ? 'gemrush'
                                         : ai.favoriteGame === 'Coin Shower'
                                           ? 'coins'
-                                          : 'rings'
+                                          : ai.favoriteGame === 'Lava Leap'
+                                            ? 'lavaleap'
+                                            : ai.favoriteGame === 'Frostglide Slalom'
+                                              ? 'frostglide'
+                                              : ai.favoriteGame === 'Elder Siege Raid'
+                                                ? 'elderboss'
+                                                : ai.favoriteGame === 'Crown Tag Frenzy'
+                                                  ? 'crowntag'
+                                                  : ai.favoriteGame === 'The Flame Hopper'
+                                                    ? 'flamehopper'
+                                                    : 'rings'
                               )
                             }
                             className="px-2 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 text-[10px] font-bold cursor-pointer"
@@ -2705,7 +3078,7 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
       </div>
 
       <EmojiWheel
-        open={emojiWheelOpen}
+        open={emojiWheelOpen && !inPrison}
         hoveredEmote={hoveredEmote}
         onSelectEmote={(kind) => {
           wheelOpenRef.current = false;
@@ -2715,6 +3088,48 @@ export const HomeCenterView: React.FC<HomeCenterViewProps> = ({
           triggerPlayerEmote(kind);
         }}
       />
+
+      {inPrison && (
+        <DragonPrisonView
+          playerName={playerName}
+          playerPalette={playerPalette}
+          playerPattern={playerPattern}
+          customSprite={customSprite}
+          customEyesOverlay={customEyesOverlay}
+          customAccentColor={customAccentColor}
+          playerCosmetics={playerCosmetics}
+          scales={scales}
+          finePaid={prisonFinePaid}
+          onPayBail={(cost) => {
+            onAddScales(-cost);
+          }}
+          onRelease={() => {
+            const lobby = lobbyRef.current;
+            if (lobby) {
+              lobby.player.x = PLAZA_WIDTH * 0.5;
+              lobby.player.y = PLAZA_HEIGHT * 0.5 + 185;
+              lobby.player.speed = 0;
+              lobby.player.hp = lobby.player.maxHp ?? 120;
+              lobby.bountyLevel = 0;
+              lobby.wantedTimer = 0;
+              lobby.hadGuardBattle = false;
+              lobby.guardHitGraceTimer = 3.0;
+              lobby.guardState = 'idle';
+              lobby.guardPromptActive = false;
+              lobby.guardResponseTimer = 0;
+              lobby.guards = createInitialLobbyGuards();
+              lobby.captureNotice = 'Released from Dragon Prison! Your record is clean.';
+              lobby.captureNoticeTimer = 4.5;
+              lobby.playerSpeechBubble = 'Free at last!! Back in the Royal Courtyard!';
+              lobby.playerSpeechTimer = 3.8;
+            }
+            keysPressedRef.current.clear();
+            setGuardPrompt({ active: false, fine: 15, reason: '' });
+            setWantedInfo({ level: 0, timer: 0 });
+            setInPrison(false);
+          }}
+        />
+      )}
     </div>
   );
 };

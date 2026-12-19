@@ -1,9 +1,8 @@
-import {
+import type {
   DailyChallengeEvent,
   DailyChallengeItem,
   DailyChallengesState,
-} from '../types/game';
-import { DAILY_CHALLENGES_STORAGE_KEY } from './constants';
+} from '../types/game.ts';
 
 export function getLocalDayKey(date: Date = new Date()): string {
   const y = date.getFullYear();
@@ -33,7 +32,7 @@ const CHALLENGE_POOL: ChallengeTemplate[] = [
   {
     id: 'use_evade',
     title: 'Untouchable Wings',
-    description: 'Trigger Wing Evade [Q] to dodge danger',
+    description: 'Trigger Wing Dodge [Q] to evade danger',
     target: 6,
     rewardScales: 40,
     rewardXp: 65,
@@ -141,40 +140,27 @@ export function createDailyChallengesForDay(dayKey: string): DailyChallengesStat
   };
 }
 
-export function loadDailyChallenges(): DailyChallengesState {
+export function normalizeDailyChallenges(
+  raw: Partial<DailyChallengesState> | null | undefined
+): DailyChallengesState {
   const today = getLocalDayKey();
-  try {
-    const raw = localStorage.getItem(DAILY_CHALLENGES_STORAGE_KEY);
-    if (!raw) return createDailyChallengesForDay(today);
-    const parsed = JSON.parse(raw) as Partial<DailyChallengesState>;
-    if (parsed.dayKey !== today || !Array.isArray(parsed.challenges) || parsed.challenges.length === 0) {
-      return createDailyChallengesForDay(today);
-    }
-    return {
-      dayKey: today,
-      challenges: parsed.challenges.map((c) => ({
-        id: c.id,
-        title: c.title,
-        description: c.description,
-        target: Math.max(1, c.target || 1),
-        progress: Math.max(0, Math.min(c.target || 1, c.progress || 0)),
-        rewardScales: Math.max(10, c.rewardScales || 25),
-        rewardXp: Math.max(10, c.rewardXp || 40),
-        claimed: Boolean(c.claimed),
-      })),
-      bonusClaimed: Boolean(parsed.bonusClaimed),
-    };
-  } catch {
+  if (!raw || raw.dayKey !== today || !Array.isArray(raw.challenges) || raw.challenges.length === 0) {
     return createDailyChallengesForDay(today);
   }
-}
-
-export function saveDailyChallenges(state: DailyChallengesState) {
-  try {
-    localStorage.setItem(DAILY_CHALLENGES_STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // ignore storage errors
-  }
+  return {
+    dayKey: today,
+    challenges: raw.challenges.map((c) => ({
+      id: c.id,
+      title: c.title,
+      description: c.description,
+      target: Math.max(1, c.target || 1),
+      progress: Math.max(0, Math.min(c.target || 1, c.progress || 0)),
+      rewardScales: Math.max(10, c.rewardScales || 25),
+      rewardXp: Math.max(10, c.rewardXp || 40),
+      claimed: Boolean(c.claimed),
+    })),
+    bonusClaimed: Boolean(raw.bonusClaimed),
+  };
 }
 
 export function advanceDailyChallenge(

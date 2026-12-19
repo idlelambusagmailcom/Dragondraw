@@ -1,6 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Flame, RotateCcw, Trophy } from 'lucide-react';
-import { computeRandomOppositeEvadeAngle } from '../../game/abilities';
+import {
+  computeCursorRelativeMoveAngle,
+  computeRandomOppositeEvadeAngle,
+} from '../../game/abilities';
+import {
+  FLAME_CONE_HALF,
+  getFlameOrigin,
+  getFlameRange,
+  getRoarOrigin,
+  getRoarRange,
+  ROAR_CONE_HALF,
+} from '../../game/lobbyCanvas';
 import { drawCuteDragon, drawEnergyBlasts, drawScorchMarks } from '../../game/renderer';
 import {
   Dragon,
@@ -252,10 +263,24 @@ export const FireballBlitzGame: React.FC<FireballBlitzGameProps> = ({
             player.activeEmote = '🔥';
             player.activeEmoteTimer = 3.8;
             player.flameTrailTimer = 3.8;
+            const origin = getFlameOrigin(player);
+            const flameRange = getFlameRange(player.radius);
+            energyBlasts.push({
+              x: origin.x,
+              y: origin.y,
+              angle: player.angle,
+              radius: Math.max(12, player.radius * 0.25),
+              maxRadius: flameRange,
+              color: '#F97316',
+              life: 0.58,
+              maxLife: 0.58,
+              kind: 'flame',
+              coneHalf: FLAME_CONE_HALF,
+            });
             scorchMarks.push({
-              x: player.x,
-              y: player.y,
-              radius: 12,
+              x: origin.x + Math.cos(player.angle) * (flameRange * 0.45),
+              y: origin.y + Math.sin(player.angle) * (flameRange * 0.45),
+              radius: 14,
               angle: player.angle,
               life: 4.5,
               maxLife: 4.5,
@@ -265,15 +290,18 @@ export const FireballBlitzGame: React.FC<FireballBlitzGameProps> = ({
           } else if (act === 'roar') {
             player.activeEmote = '⚡';
             player.activeEmoteTimer = 2.4;
+            const origin = getRoarOrigin(player);
             energyBlasts.push({
-              x: player.x + Math.cos(player.angle) * (player.radius * 0.8),
-              y: player.y + Math.sin(player.angle) * (player.radius * 0.8),
+              x: origin.x,
+              y: origin.y,
               angle: player.angle,
               radius: 24,
-              maxRadius: 310,
+              maxRadius: getRoarRange(player.radius),
               color: '#38BDF8',
               life: 0.65,
               maxLife: 0.65,
+              kind: 'roar',
+              coneHalf: ROAR_CONE_HALF,
             });
             soundFX.playRoar();
           } else if (act === 'evade' && (player.evadeCooldown ?? 0) <= 0) {
@@ -321,11 +349,15 @@ export const FireballBlitzGame: React.FC<FireballBlitzGameProps> = ({
         const dx = pointerRef.current.x - player.x;
         const dy = pointerRef.current.y - player.y;
         const dist = Math.hypot(dx, dy);
-        if (dist > 6) player.targetAngle = Math.atan2(dy, dx);
+        let aimAngle = player.angle;
+        if (dist > 4) {
+          aimAngle = Math.atan2(dy, dx);
+          player.targetAngle = aimAngle;
+        }
         let diff = player.targetAngle - player.angle;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        player.angle += Math.sign(diff) * Math.min(Math.abs(diff), 10.5 * dt);
+        player.angle += Math.sign(diff) * Math.min(Math.abs(diff), 24.0 * dt);
 
         if ((player.evadeTimer ?? 0) > 0) {
           player.evadeTimer = Math.max(0, (player.evadeTimer ?? 0) - dt);
@@ -344,9 +376,10 @@ export const FireballBlitzGame: React.FC<FireballBlitzGameProps> = ({
           if (keys.has('KeyD') || keys.has('ArrowRight')) kx += 1;
           const kLen = Math.hypot(kx, ky);
           if (kLen > 0) {
-            const moveSpd = keys.has('ShiftLeft') ? 340 : 255;
-            player.x = Math.max(40, Math.min(vw - 40, player.x + (kx / kLen) * moveSpd * dt));
-            player.y = Math.max(85, Math.min(vh - 45, player.y + (ky / kLen) * moveSpd * dt));
+            const moveAng = computeCursorRelativeMoveAngle(aimAngle, kx, ky);
+            const moveSpd = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 340 : 255;
+            player.x = Math.max(40, Math.min(vw - 40, player.x + Math.cos(moveAng) * moveSpd * dt));
+            player.y = Math.max(85, Math.min(vh - 45, player.y + Math.sin(moveAng) * moveSpd * dt));
           }
         }
         player.wingPhase += dt * 10;

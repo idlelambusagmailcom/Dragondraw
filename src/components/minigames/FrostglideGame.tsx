@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, RotateCcw, Snowflake, Trophy } from 'lucide-react';
 import { computeRandomOppositeEvadeAngle } from '../../game/abilities';
+import {
+  FLAME_CONE_HALF,
+  getFlameOrigin,
+  getFlameRange,
+  getRoarOrigin,
+  getRoarRange,
+  ROAR_CONE_HALF,
+} from '../../game/lobbyCanvas';
 import { drawCuteDragon, drawEnergyBlasts, drawScorchMarks } from '../../game/renderer';
 import {
   DailyChallengeEvent,
@@ -321,19 +329,36 @@ export const FrostglideGame: React.FC<FrostglideGameProps> = ({
           }
           if (kind === 'flame') {
             player.flameTrailTimer = 3.8;
+            const origin = getFlameOrigin(player);
+            const flameRange = getFlameRange(player.radius);
+            energyBlasts.push({
+              x: origin.x,
+              y: origin.y,
+              angle: player.angle,
+              radius: Math.max(12, player.radius * 0.25),
+              maxRadius: flameRange,
+              color: '#F97316',
+              life: 0.58,
+              maxLife: 0.58,
+              kind: 'flame',
+              coneHalf: FLAME_CONE_HALF,
+            });
             soundFX.playFlame();
             onChallengeEventRef.current?.('flame_cast', 1);
           } else if (kind === 'roar') {
-            const blastRange = 330;
+            const origin = getRoarOrigin(player);
+            const blastRange = getRoarRange(player.radius);
             energyBlasts.push({
-              x: player.x + Math.cos(player.angle) * (player.radius * 0.8),
-              y: player.y + Math.sin(player.angle) * (player.radius * 0.8),
+              x: origin.x,
+              y: origin.y,
               angle: player.angle,
               radius: 24,
               maxRadius: blastRange,
               color: '#38BDF8',
               life: 0.65,
               maxLife: 0.65,
+              kind: 'roar',
+              coneHalf: ROAR_CONE_HALF,
             });
             soundFX.playRoar();
             if ((player.roarCooldown ?? 0) <= 0) {
@@ -415,7 +440,7 @@ export const FrostglideGame: React.FC<FrostglideGameProps> = ({
           while (diff < -Math.PI) diff += Math.PI * 2;
           player.angle += Math.sign(diff) * Math.min(Math.abs(diff), 8.2 * dt);
 
-          const boostHeld = keys.has('Space') || keys.has('ShiftLeft');
+          const boostHeld = keys.has('ShiftLeft') || keys.has('ShiftRight');
           player.isBoosting = (boostHeld && moving && player.stamina > 8) || pGlideBoost > 0;
           if (boostHeld && moving) player.stamina = Math.max(0, player.stamina - 32 * dt);
           else player.stamina = Math.min(100, player.stamina + 26 * dt);

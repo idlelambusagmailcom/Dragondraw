@@ -12,7 +12,10 @@ interface HudOverlayProps {
   hp?: number;
   maxHp?: number;
   roarCooldown?: number;
+  tailStabCooldown?: number;
   evadeCooldown?: number;
+  comboCount?: number;
+  comboMultiplier?: number;
   isHiddenInCloud: boolean;
   top10: LeaderboardEntry[];
   playerRank: number;
@@ -39,7 +42,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   hp = 100,
   maxHp = 100,
   roarCooldown = 0,
+  tailStabCooldown = 0,
   evadeCooldown = 0,
+  comboCount = 0,
+  comboMultiplier = 1,
   isHiddenInCloud,
   top10,
   playerRank,
@@ -140,7 +146,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         <div className="pointer-events-auto bg-slate-950/80 backdrop-blur-md border border-slate-700/70 rounded-xl px-4 py-3 text-slate-100 shadow-lg min-w-[230px]">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <div className="text-[11px] font-medium text-slate-400">Hoard Score</div>
+              <div className="flex items-center gap-2 text-[11px] font-medium text-slate-400">
+                <span>Hoard Score</span>
+                {comboCount >= 2 && (
+                  <span className="font-mono-num font-bold text-emerald-300">
+                    {comboCount}x · ×{comboMultiplier.toFixed(2)}
+                  </span>
+                )}
+              </div>
               <div className="font-mono-num text-2xl font-bold text-amber-300 leading-tight">
                 {score.toLocaleString()}
               </div>
@@ -228,7 +241,18 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
 
           <div className="mt-1 flex items-center justify-between text-[11px]">
-            <span className="text-slate-400">Evade [Q]</span>
+            <span className="text-slate-400">Tail Stab [C]</span>
+            <span
+              className={`font-mono-num font-semibold ${
+                tailStabCooldown <= 0 ? 'text-emerald-300' : 'text-slate-400'
+              }`}
+            >
+              {tailStabCooldown <= 0 ? 'Ready' : `${Math.ceil(tailStabCooldown)}s`}
+            </span>
+          </div>
+
+          <div className="mt-1 flex items-center justify-between text-[11px]">
+            <span className="text-slate-400">Dodge [Q]</span>
             <span
               className={`font-mono-num font-semibold ${
                 evadeCooldown <= 0 ? 'text-cyan-300' : 'text-slate-400'
@@ -372,7 +396,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       {/* Bottom Row: Subtle Controls Hint Left & Minimap Right */}
       <div className="flex items-end justify-between gap-4">
         <div className="hidden sm:block bg-slate-950/65 backdrop-blur-sm border border-slate-800/70 rounded-lg px-3 py-1.5 text-[11px] text-slate-300">
-          WASD fly · Space boost · R Roar · F Fire · Q Evade · Hold E Emotes · Esc pause
+          WASD (toward cursor) · Hold Space fly · Shift boost (flying) · R Roar · F Fire · Q Dodge · C Tail Stab · Hold E Emotes · Esc pause
         </div>
 
         <div className="ml-auto bg-slate-950/80 backdrop-blur-md border border-slate-700/70 rounded-xl p-1.5 shadow-lg">

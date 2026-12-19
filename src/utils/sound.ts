@@ -331,6 +331,81 @@ class SoundEffects {
       osc.stop(t + 0.19);
     });
   }
+
+  /** Rich environmental soundscapes across Courtyard, Caldera, Frostpeak, and Crystal Ruins biomes */
+  public playBiomeAmbient(biome: string) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    if (biome === 'Ember Caldera') {
+      const rumble = ctx.createOscillator();
+      const rGain = ctx.createGain();
+      rumble.type = 'sawtooth';
+      rumble.frequency.setValueAtTime(58, now);
+      rumble.frequency.linearRampToValueAtTime(74, now + 0.9);
+      rumble.frequency.linearRampToValueAtTime(50, now + 1.8);
+      rGain.gain.setValueAtTime(0.001, now);
+      rGain.gain.linearRampToValueAtTime(0.045, now + 0.4);
+      rGain.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
+      rumble.connect(rGain);
+      rGain.connect(ctx.destination);
+      rumble.start(now);
+      rumble.stop(now + 1.85);
+    } else if (biome === 'Frostpeak Glade') {
+      const chime = ctx.createOscillator();
+      const cGain = ctx.createGain();
+      chime.type = 'sine';
+      chime.frequency.setValueAtTime(1046.5, now);
+      chime.frequency.exponentialRampToValueAtTime(1318.5, now + 1.2);
+      cGain.gain.setValueAtTime(0.001, now);
+      cGain.gain.linearRampToValueAtTime(0.035, now + 0.3);
+      cGain.gain.exponentialRampToValueAtTime(0.001, now + 1.5);
+      chime.connect(cGain);
+      cGain.connect(ctx.destination);
+      chime.start(now);
+      chime.stop(now + 1.55);
+    } else if (biome === 'Starlight Crystal Ruins') {
+      const crystal = ctx.createOscillator();
+      const crGain = ctx.createGain();
+      crystal.type = 'triangle';
+      crystal.frequency.setValueAtTime(880, now);
+      crystal.frequency.exponentialRampToValueAtTime(1760, now + 1.4);
+      crGain.gain.setValueAtTime(0.001, now);
+      crGain.gain.linearRampToValueAtTime(0.03, now + 0.4);
+      crGain.gain.exponentialRampToValueAtTime(0.001, now + 1.6);
+      crystal.connect(crGain);
+      crGain.connect(ctx.destination);
+      crystal.start(now);
+      crystal.stop(now + 1.65);
+    } else {
+      // Courtyard / Bazaar gentle breeze
+      const dur = 1.2;
+      const bufferSize = Math.floor(ctx.sampleRate * dur);
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(240, now);
+      filter.frequency.linearRampToValueAtTime(420, now + dur * 0.5);
+      filter.frequency.linearRampToValueAtTime(200, now + dur);
+      filter.Q.value = 1.1;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.001, now);
+      nGain.gain.linearRampToValueAtTime(0.025, now + 0.4);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      noise.connect(filter);
+      filter.connect(nGain);
+      nGain.connect(ctx.destination);
+      noise.start(now);
+      noise.stop(now + dur);
+    }
+  }
 }
 
 export const soundFX = new SoundEffects();

@@ -19,11 +19,27 @@ import {
   TreasureType,
 } from '../types/game';
 import { soundFX } from '../utils/sound';
-import { computeRandomOppositeEvadeAngle } from './abilities';
+import {
+  checkTailVenomStabTarget,
+  computeCursorRelativeMoveAngle,
+  computeRandomOppositeEvadeAngle,
+  getTailStabReach,
+  resolveGroundedSeparation,
+  TAIL_STAB_COOLDOWN,
+  TAIL_STAB_DURATION,
+  VENOM_DURATION,
+  VENOM_TICK_INTERVAL,
+} from './abilities';
+import {
+  FLAME_CONE_HALF,
+  getFlameOrigin,
+  getFlameRange,
+  isTargetInCone,
+  ROAR_CONE_HALF,
+} from './lobbyCanvas';
 import {
   AI_DRAGON_COUNT,
   AI_DRAGON_NAMES,
-  BEST_SCORE_STORAGE_KEY,
   DRAGON_PALETTES,
   DRAGON_PATTERNS,
   ELDER_RADIUS_THRESHOLD,
@@ -74,6 +90,9 @@ export interface SimulationState {
   scorchMarks: ScorchMark[];
   energyBlasts: EnergyBlast[];
   flameStampAccum: number;
+  comboCount: number;
+  comboTimer: number;
+  comboMultiplier: number;
   onChallengeEvent?: (event: DailyChallengeEvent, amount?: number) => void;
 }
 
@@ -197,7 +216,12 @@ function createAiDragon(
     maxHp: Math.round(90 + Math.sqrt(mass) * 2.2),
     roarCooldown: 2 + Math.random() * 5,
     evadeCooldown: 1 + Math.random() * 3,
+    tailStabCooldown: 2 + Math.random() * 3.5,
+    tailStabTimer: 0,
     flameTrailTimer: 0,
+    isFlying: true,
+    wingFold: 0,
+    walkPhase: 0,
     activeEmote: null,
     activeEmoteTimer: 0,
   };
@@ -277,6 +301,9 @@ export function createInitialSimulation(
     evadeCooldown: 0,
     evadeTimer: 0,
     flameTrailTimer: 0,
+    isFlying: false,
+    wingFold: 1,
+    walkPhase: 0,
   };
 
   const treasures: Treasure[] = [];
@@ -347,14 +374,76 @@ export function createInitialSimulation(
     scorchMarks: [],
     energyBlasts: [],
     flameStampAccum: 0,
+    comboCount: 0,
+    comboTimer: 0,
+    comboMultiplier: 1,
     onChallengeEvent,
   };
+}
+
+function bumpPlayerCombo(sim: SimulationState) {
+  sim.comboCount = (sim.comboCount || 0) + 1;
+  sim.comboTimer = 4.2;
+  sim.comboMultiplier = Math.min(2.5, 1 + Math.floor(sim.comboCount / 2) * 0.15);
+}
+
+function creditPlayerAiKnockout(
+  sim: SimulationState,
+  ai: Dragon,
+  reasonLabel: string,
+  accentColor: string
+) {
+  if (ai.koClaimed) return;
+  ai.koClaimed = true;
+  sim.rivalsEaten++;
+  bumpPlayerCombo(sim);
+
+  const rewardScore = Math.max(55, Math.round((ai.score * 0.3 + 45) * sim.comboMultiplier));
+  const rewardMass = Math.max(30, Math.round(ai.mass * 0.25 + 18));
+  sim.player.score += rewardScore;
+  sim.player.mass += rewardMass;
+  sim.player.radius = massToRadius(sim.player.mass);
+  sim.player.eatFlash = 0.42;
+
+  spawnBurst(sim, ai.x, ai.y, ai.palette.primary, 14);
+  spawnBurst(sim, ai.x, ai.y, accentColor, 10);
+  soundFX.playChomp();
+
+  for (let k = 0; k < 3; k++) {
+    const drop = randomTreasure(k === 0 ? 'gem' : 'coin');
+    drop.x = ai.x + (Math.random() - 0.5) * 65;
+    drop.y = ai.y + (Math.random() - 0.5) * 65;
+    sim.treasures.push(drop);
+  }
+
+  sim.floatingTexts.push({
+    x: ai.x,
+    y: ai.y - ai.radius - 16,
+    text: `KO! +${rewardScore}`,
+    color: '#FDE047',
+    life: 1.25,
+    maxLife: 1.25,
+    scale: 1.22,
+  });
+
+  sim.arenaFeed = [
+    ...sim.arenaFeed.slice(-2),
+    {
+      id: uid('feed'),
+      text: `${sim.player.name} vanquished ${ai.name} (${reasonLabel}) +${rewardScore}!`,
+      accentColor,
+      createdAt: sim.time,
+    },
+  ];
 }
 
 export interface PlayerInput {
   keyDirX: number;
   keyDirY: number;
   boostPressed: boolean;
+  flyPressed?: boolean;
+  cursorWorldX?: number;
+  cursorWorldY?: number;
 }
 
 export function triggerBattleEmote(
@@ -371,15 +460,128 @@ export function triggerBattleEmote(
 
   if (kind === 'flame') {
     p.flameTrailTimer = 4.0;
+    const origin = getFlameOrigin(p);
+    const flameRange = getFlameRange(p.radius);
+
+    sim.energyBlasts.push({
+      x: origin.x,
+      y: origin.y,
+      angle: p.angle,
+      radius: 18,
+      maxRadius: flameRange,
+      color: '#F97316',
+      life: 0.62,
+      maxLife: 0.62,
+      kind: 'flame',
+      coneHalf: FLAME_CONE_HALF,
+    });
+
+    for (let i = 0; i < 24; i++) {
+      const startDist = (0.05 + Math.random() * 0.22) * flameRange;
+      const maxTravel = Math.max(12, flameRange * 0.96 - startDist);
+      const life = 0.34 + Math.random() * 0.22;
+      const spd = (maxTravel * (0.48 + Math.random() * 0.52)) / life;
+      const spread = p.angle + (Math.random() - 0.5) * (FLAME_CONE_HALF * 1.9);
+      sim.particles.push({
+        x: origin.x + Math.cos(spread) * startDist,
+        y: origin.y + Math.sin(spread) * startDist,
+        vx: Math.cos(spread) * spd,
+        vy: Math.sin(spread) * spd,
+        radius: 3.6 + Math.random() * 4.8,
+        color: i % 3 === 0 ? '#FEF08A' : i % 3 === 1 ? '#F97316' : '#EF4444',
+        alpha: 0.95,
+        life,
+        maxLife: life,
+      });
+    }
+
     sim.scorchMarks.push({
-      x: p.x,
-      y: p.y,
-      radius: Math.max(12, p.radius * 0.52),
+      x: origin.x + Math.cos(p.angle) * (flameRange * 0.45),
+      y: origin.y + Math.sin(p.angle) * (flameRange * 0.45),
+      radius: Math.max(14, p.radius * 0.62),
       angle: p.angle,
       life: 4.5,
       maxLife: 4.5,
       variant: 0,
     });
+
+    // Disperse the mountain cloud only if the dragon is underneath it (not an Elder flying above clouds)
+    if (p.radius < ELDER_RADIUS_THRESHOLD) {
+      for (const c of sim.clouds) {
+        if (c.fadeState === 'fading' || c.fadeState === 'gone') continue;
+        if (Math.hypot(p.x - c.x, p.y - c.y) < c.radius * 0.92) {
+          c.fadeState = 'fading';
+          c.opacity = typeof c.opacity === 'number' ? c.opacity : 1;
+          c.respawnTimer = 4.5;
+          spawnBurst(sim, c.x, c.y, '#F8FAFC', 14);
+          spawnBurst(sim, c.x, c.y, '#FB923C', 6);
+          sim.floatingTexts.push({
+            x: c.x,
+            y: c.y - c.radius * 0.4,
+            text: 'POOF!',
+            color: '#FEF08A',
+            life: 0.95,
+            maxLife: 0.95,
+            scale: 1.15,
+          });
+          for (const d of [sim.player, ...sim.aiDragons]) {
+            if (d.cloudId === c.id) {
+              d.isHiddenInCloud = false;
+              d.cloudId = null;
+            }
+          }
+        }
+      }
+    }
+
+    // Scorch nearby AI dragons inside the Flame cone (+ Venom Ignite detonation bonus!)
+    for (const ai of sim.aiDragons) {
+      if (ai.spawnProtection > 0 || ai.isHiddenInCloud || (ai.hp ?? 1) <= 0) continue;
+      if (
+        !isTargetInCone(
+          origin.x,
+          origin.y,
+          p.angle,
+          FLAME_CONE_HALF,
+          flameRange,
+          24,
+          ai.x,
+          ai.y,
+          ai.radius
+        )
+      ) {
+        continue;
+      }
+
+      const hadVenom = (ai.venomTimer ?? 0) > 0;
+      const dmg = hadVenom ? 60 : 38;
+      ai.hp = Math.max(0, (ai.hp ?? 100) - dmg);
+      ai.eatFlash = 0.35;
+      ai.venomOwnerIsPlayer = true;
+      if (hadVenom) {
+        ai.venomTimer = 0;
+        spawnBurst(sim, ai.x, ai.y, '#C084FC', 12);
+        spawnBurst(sim, ai.x, ai.y, '#FB923C', 10);
+        soundFX.playChest();
+      } else {
+        spawnBurst(sim, ai.x, ai.y, '#FB923C', 9);
+      }
+
+      sim.floatingTexts.push({
+        x: ai.x,
+        y: ai.y - ai.radius - 14,
+        text: hadVenom ? `-${dmg} IGNITE!` : `-${dmg} FIRE`,
+        color: hadVenom ? '#E879F9' : '#FB923C',
+        life: 1.05,
+        maxLife: 1.05,
+        scale: hadVenom ? 1.2 : 1.02,
+      });
+
+      if ((ai.hp ?? 1) <= 0) {
+        creditPlayerAiKnockout(sim, ai, hadVenom ? 'Flame Ignite' : 'Flame', '#FB923C');
+      }
+    }
+
     sim.onChallengeEvent?.('flame_cast', 1);
     soundFX.playFlame();
     return;
@@ -399,6 +601,8 @@ export function triggerBattleEmote(
       color: '#38BDF8',
       life: 0.65,
       maxLife: 0.65,
+      kind: 'roar',
+      coneHalf: ROAR_CONE_HALF,
     });
 
     for (let i = 0; i < 16; i++) {
@@ -483,14 +687,9 @@ export function triggerBattleEmote(
         scale: 1.12,
       });
 
-      // If AI reaches 0 HP from the energy roar, burst extra treasure coins onto the ground
+      // If AI reaches 0 HP from the energy roar, credit knockout and scatter bonus loot
       if ((ai.hp ?? 1) <= 0) {
-        for (let k = 0; k < 3; k++) {
-          const drop = randomTreasure(k === 0 ? 'gem' : 'coin');
-          drop.x = ai.x + (Math.random() - 0.5) * 65;
-          drop.y = ai.y + (Math.random() - 0.5) * 65;
-          sim.treasures.push(drop);
-        }
+        creditPlayerAiKnockout(sim, ai, 'Roar', '#38BDF8');
       }
     }
 
@@ -543,6 +742,90 @@ export function triggerBattleEvade(sim: SimulationState) {
   });
 }
 
+export function triggerBattleTailStab(sim: SimulationState) {
+  if (sim.gameOver) return;
+  const p = sim.player;
+  if ((p.tailStabCooldown ?? 0) > 0) return;
+
+  p.tailStabCooldown = TAIL_STAB_COOLDOWN;
+  p.tailStabTimer = TAIL_STAB_DURATION;
+  p.activeEmote = '🧪';
+  p.activeEmoteTimer = 0.65;
+
+  let aimTargetAngle = p.angle;
+  let closestDist = Infinity;
+  let closestZone: 'FRONT' | 'LEFT' | 'RIGHT' | 'BELOW' = 'FRONT';
+  let hitCount = 0;
+
+  for (const ai of sim.aiDragons) {
+    const check = checkTailVenomStabTarget(p, ai);
+    if (!check.hit) continue;
+    if (check.dist < closestDist) {
+      closestDist = check.dist;
+      aimTargetAngle = check.angleToTarget;
+      closestZone = check.zone;
+    }
+    hitCount++;
+    const dmg = 28;
+    const maxHp = ai.maxHp ?? Math.round(100 + Math.sqrt(ai.mass) * 2.2);
+    ai.maxHp = maxHp;
+    ai.hp = Math.max(0, (ai.hp ?? maxHp) - dmg);
+    ai.eatFlash = 0.25;
+    ai.venomTimer = VENOM_DURATION;
+    ai.venomTickAccum = 0;
+    ai.venomOwnerIsPlayer = true;
+    ai.x += Math.cos(check.angleToTarget) * 26;
+    ai.y += Math.sin(check.angleToTarget) * 26;
+    clampToKingdom(ai);
+    spawnBurst(sim, ai.x, ai.y, '#4ADE80', 10);
+    spawnBurst(sim, ai.x, ai.y, '#C084FC', 6);
+    sim.floatingTexts.push({
+      x: ai.x,
+      y: ai.y - ai.radius - 16,
+      text: `-${dmg} VENOM (${check.zone})!`,
+      color: '#4ADE80',
+      life: 0.95,
+      maxLife: 0.95,
+      scale: 1.05,
+    });
+    if ((ai.hp ?? 1) <= 0) {
+      creditPlayerAiKnockout(sim, ai, 'Venom Stab', '#4ADE80');
+    }
+  }
+
+  p.tailStabAngle = aimTargetAngle;
+  p.tailStabZone = closestZone;
+  const reach = getTailStabReach(p.radius);
+  for (let k = 0; k < 8; k++) {
+    const spread = aimTargetAngle + (Math.random() - 0.5) * 0.5;
+    const d = p.radius * 0.8 + Math.random() * reach * 0.8;
+    sim.particles.push({
+      x: p.x + Math.cos(spread) * d,
+      y: p.y + Math.sin(spread) * d,
+      vx: Math.cos(spread) * 85,
+      vy: Math.sin(spread) * 85,
+      radius: 3 + Math.random() * 2.5,
+      color: k % 2 === 0 ? '#4ADE80' : '#C084FC',
+      alpha: 0.9,
+      life: 0.35,
+      maxLife: 0.35,
+    });
+  }
+
+  soundFX.playEvade();
+  if (hitCount === 0) {
+    sim.floatingTexts.push({
+      x: p.x,
+      y: p.y - p.radius - 14,
+      text: 'TAIL STAB!',
+      color: '#86EFAC',
+      life: 0.65,
+      maxLife: 0.65,
+      scale: 0.95,
+    });
+  }
+}
+
 export function stepSimulation(
   sim: SimulationState,
   dt: number,
@@ -564,6 +847,20 @@ export function stepSimulation(
   }
   if ((sim.player.evadeCooldown ?? 0) > 0) {
     sim.player.evadeCooldown = Math.max(0, (sim.player.evadeCooldown ?? 0) - clampedDt);
+  }
+  if (sim.comboTimer > 0) {
+    sim.comboTimer = Math.max(0, sim.comboTimer - clampedDt);
+    if (sim.comboTimer === 0) {
+      sim.comboCount = 0;
+      sim.comboMultiplier = 1;
+    }
+  }
+
+  if ((sim.player.tailStabTimer ?? 0) > 0) {
+    sim.player.tailStabTimer = Math.max(0, (sim.player.tailStabTimer ?? 0) - clampedDt);
+  }
+  if ((sim.player.tailStabCooldown ?? 0) > 0) {
+    sim.player.tailStabCooldown = Math.max(0, (sim.player.tailStabCooldown ?? 0) - clampedDt);
   }
 
   // Gentle HP scaling & passive recovery
@@ -619,11 +916,28 @@ export function stepSimulation(
     if (sim.energyBlasts[i].life <= 0) sim.energyBlasts.splice(i, 1);
   }
 
-  // 1. Gently drift fluffy mountain clouds
+  // 1. Gently drift fluffy mountain clouds & update fire-fade / respawn timers
   for (const c of sim.clouds) {
     c.driftPhase += clampedDt * c.driftSpeed;
     c.x = c.baseX + Math.sin(c.driftPhase) * 24;
     c.y = c.baseY + Math.cos(c.driftPhase * 0.8) * 16;
+
+    if (c.fadeState === 'fading') {
+      c.opacity = Math.max(0, (c.opacity ?? 1) - clampedDt * 2.8);
+      if (c.opacity <= 0) {
+        c.fadeState = 'gone';
+      }
+    } else if (c.fadeState === 'gone') {
+      c.respawnTimer = Math.max(0, (c.respawnTimer ?? 0) - clampedDt);
+      if (c.respawnTimer <= 0) {
+        c.fadeState = 'respawning';
+      }
+    } else if (c.fadeState === 'respawning') {
+      c.opacity = Math.min(1, (c.opacity ?? 0) + clampedDt * 1.4);
+      if (c.opacity >= 1) {
+        c.fadeState = 'visible';
+      }
+    }
   }
 
   // 2. Update Player Dragon (Smooth WASD / Arrow Steering + Boosts/Upgrades)
@@ -651,6 +965,7 @@ export function stepSimulation(
     } else {
       let matchedCloud: MountainCloud | null = null;
       for (const c of sim.clouds) {
+        if (c.fadeState === 'gone' || (c.opacity ?? 1) < 0.25) continue;
         if (Math.hypot(d.x - c.x, d.y - c.y) < c.radius * 0.86) {
           matchedCloud = c;
           break;
@@ -735,12 +1050,30 @@ export function stepSimulation(
       // Fluffy mountain clouds protect smaller dragons from larger hunters & Giant Elders!
       if (prey.isHiddenInCloud) continue;
 
-      if (hunter.radius < prey.radius * 1.15) continue;
+      if (hunter.score <= prey.score) continue;
 
       const chompDist = hunter.radius * 0.78 + prey.radius * 0.45;
       const dx = hunter.x - prey.x;
       const dy = hunter.y - prey.y;
       if (dx * dx + dy * dy <= chompDist * chompDist) {
+        // Walking dragons cannot eat smaller dragons — must fly (hold Space)!
+        if (hunter.isFlying === false) {
+          if (
+            hunter.isPlayer &&
+            !sim.floatingTexts.some((ft) => ft.text === 'Hold SPACE to fly & eat!')
+          ) {
+            sim.floatingTexts.push({
+              x: prey.x,
+              y: prey.y - prey.radius - 14,
+              text: 'Hold SPACE to fly & eat!',
+              color: '#BAE6FD',
+              life: 0.9,
+              maxLife: 0.9,
+              scale: 0.92,
+            });
+          }
+          continue;
+        }
         const rewardScore = Math.max(60, Math.round(prey.score * 0.35 + 45));
         const rewardMass = Math.max(35, prey.mass * 0.28 + 20);
         hunter.score += rewardScore;
@@ -808,10 +1141,70 @@ export function stepSimulation(
     if (sim.gameOver) break;
   }
 
-  // Also clear any AI dragons knocked down to 0 HP by Roar energy blasts
+  // Grounded dragons collide solidly (must go around them); flying (SPACE) glides cleanly above!
+  for (let i = 0; i < allDragons.length; i++) {
+    for (let j = i + 1; j < allDragons.length; j++) {
+      const a = allDragons[i];
+      const b = allDragons[j];
+      if (eatenAiIds.has(a.id) || eatenAiIds.has(b.id)) continue;
+      if (resolveGroundedSeparation(a, b, 0.5, 2)) {
+        clampToKingdom(a);
+        clampToKingdom(b);
+      }
+    }
+  }
+
+  // Tick venom poison DoT & clear any AI dragons knocked down to 0 HP
   for (const ai of sim.aiDragons) {
+    if ((ai.tailStabTimer ?? 0) > 0) {
+      ai.tailStabTimer = Math.max(0, (ai.tailStabTimer ?? 0) - clampedDt);
+    }
+    if ((ai.venomTimer ?? 0) > 0 && (ai.hp ?? 1) > 0) {
+      ai.venomTimer = Math.max(0, (ai.venomTimer ?? 0) - clampedDt);
+      ai.venomTickAccum = (ai.venomTickAccum ?? 0) + clampedDt;
+      if (ai.venomTickAccum >= VENOM_TICK_INTERVAL) {
+        ai.venomTickAccum = 0;
+        const vDmg = 9;
+        ai.hp = Math.max(0, (ai.hp ?? 100) - vDmg);
+        sim.floatingTexts.push({
+          x: ai.x,
+          y: ai.y - ai.radius - 12,
+          text: `-${vDmg} POISON`,
+          color: '#86EFAC',
+          life: 0.85,
+          maxLife: 0.85,
+          scale: 0.9,
+        });
+      }
+    }
     if ((ai.hp ?? 1) <= 0) {
+      if (!ai.koClaimed && ai.venomOwnerIsPlayer) {
+        creditPlayerAiKnockout(sim, ai, 'Venom', '#4ADE80');
+      }
       eatenAiIds.add(ai.id);
+    }
+  }
+
+  if ((sim.player.hp ?? 100) <= 0 && !sim.gameOver) {
+    if (sim.shieldActive) {
+      sim.shieldActive = false;
+      sim.player.hp = Math.round((sim.player.maxHp ?? 100) * 0.6);
+      sim.player.spawnProtection = 2.4;
+      soundFX.playCloudEnter();
+      spawnBurst(sim, sim.player.x, sim.player.y, '#38BDF8', 16);
+      sim.floatingTexts.push({
+        x: sim.player.x,
+        y: sim.player.y - sim.player.radius - 14,
+        text: 'ELDER GUARD SHIELD!',
+        color: '#38BDF8',
+        life: 1.3,
+        maxLife: 1.3,
+        scale: 1.2,
+      });
+    } else {
+      soundFX.playGameOver();
+      sim.gameOver = true;
+      sim.defeatedBy = 'Rival Dragon Combat';
     }
   }
 
@@ -904,6 +1297,7 @@ function updatePlayerDragon(
     p.angle = eAng;
     p.targetAngle = eAng;
     p.speed = 660;
+    p.isFlying = true;
     p.isBoosting = true;
     p.x += Math.cos(eAng) * p.speed * dt;
     p.y += Math.sin(eAng) * p.speed * dt;
@@ -913,13 +1307,29 @@ function updatePlayerDragon(
   }
 
   const isMoving = input.keyDirX !== 0 || input.keyDirY !== 0;
-  if (isMoving) {
-    p.targetAngle = Math.atan2(input.keyDirY, input.keyDirX);
+  const hasCursor =
+    typeof input.cursorWorldX === 'number' && typeof input.cursorWorldY === 'number';
+  let cursorAimAngle = p.angle;
+  if (hasCursor) {
+    const cdx = (input.cursorWorldX as number) - p.x;
+    const cdy = (input.cursorWorldY as number) - p.y;
+    if (Math.hypot(cdx, cdy) > 4) {
+      cursorAimAngle = Math.atan2(cdy, cdx);
+      p.targetAngle = cursorAimAngle;
+    }
+  }
+
+  // Cursor-relative WASD: W moves toward cursor, S away, A left, D right
+  const moveAngle = isMoving
+    ? computeCursorRelativeMoveAngle(cursorAimAngle, input.keyDirX, input.keyDirY)
+    : p.angle;
+  if (!hasCursor && isMoving) {
+    p.targetAngle = moveAngle;
   }
 
   // Silky smooth angular turn rate
   const diff = normalizeAngle(p.targetAngle - p.angle);
-  const turnSpeed = Math.max(4.4, 8.2 - (p.radius - 20) * 0.032);
+  const turnSpeed = hasCursor ? 24.0 : Math.max(4.4, 8.2 - (p.radius - 20) * 0.032);
   const maxStep = turnSpeed * dt;
   if (Math.abs(diff) <= maxStep) {
     p.angle = p.targetAngle;
@@ -928,10 +1338,11 @@ function updatePlayerDragon(
   }
   p.angle = normalizeAngle(p.angle);
 
-  // Boost & Stamina
+  // Boost & Stamina (Shift boost only available while flying!)
+  p.isFlying = Boolean(input.flyPressed);
   const drainMult = Math.max(0.42, 1 - 0.18 * staminaCoreLevel);
   const regenMult = 1 + 0.18 * staminaCoreLevel;
-  if (input.boostPressed && isMoving && p.stamina > 6) {
+  if (p.isFlying && input.boostPressed && isMoving && p.stamina > 6) {
     p.isBoosting = true;
     p.stamina = Math.max(0, p.stamina - (turboActive ? 24 : 36) * drainMult * dt);
   } else {
@@ -946,8 +1357,8 @@ function updatePlayerDragon(
   const desiredSpeed = isMoving ? baseSpeed * boostMult : 0;
 
   p.speed += (desiredSpeed - p.speed) * (1 - Math.exp(-10 * dt));
-  p.vx = Math.cos(p.angle) * p.speed;
-  p.vy = Math.sin(p.angle) * p.speed;
+  p.vx = Math.cos(moveAngle) * p.speed;
+  p.vy = Math.sin(moveAngle) * p.speed;
 
   p.x += p.vx * dt;
   p.y += p.vy * dt;
@@ -975,6 +1386,9 @@ function updateAiDragon(
   }
   if ((ai.evadeCooldown ?? 0) > 0) {
     ai.evadeCooldown = Math.max(0, (ai.evadeCooldown ?? 0) - dt);
+  }
+  if ((ai.tailStabCooldown ?? 0) > 0) {
+    ai.tailStabCooldown = Math.max(0, (ai.tailStabCooldown ?? 0) - dt);
   }
   if (typeof ai.hp === 'number' && typeof ai.maxHp === 'number') {
     ai.hp = Math.min(ai.maxHp, ai.hp + 1.2 * dt);
@@ -1035,11 +1449,11 @@ function updateAiDragon(
         nearestRoarDist = dist;
       }
 
-      if (other.radius >= ai.radius * 1.15 && dist < nearestThreatDist) {
+      if (other.score > ai.score && dist < nearestThreatDist) {
         nearestThreat = other;
         nearestThreatDist = dist;
       } else if (
-        ai.radius >= other.radius * 1.18 &&
+        ai.score > other.score &&
         !other.isHiddenInCloud &&
         other.spawnProtection <= 0 &&
         dist < nearestPreyDist
@@ -1132,6 +1546,42 @@ function updateAiDragon(
       }
     }
 
+    // Bot [Q] Tail Venom Stab against close threats or rivals
+    if (
+      nearestRoarTarget &&
+      nearestRoarDist <= getTailStabReach(ai.radius) + nearestRoarTarget.radius + 8 &&
+      !ai.isHiddenInCloud &&
+      (ai.tailStabCooldown ?? 0) <= 0 &&
+      Math.random() < 0.48
+    ) {
+      const check = checkTailVenomStabTarget(ai, nearestRoarTarget);
+      if (check.hit) {
+        ai.tailStabCooldown = 3.8 + Math.random() * 2.2;
+        ai.tailStabTimer = TAIL_STAB_DURATION;
+        ai.tailStabAngle = check.angleToTarget;
+        ai.tailStabZone = check.zone;
+        const dmg = nearestRoarTarget.isPlayer ? 16 : 24;
+        nearestRoarTarget.hp = Math.max(0, (nearestRoarTarget.hp ?? 100) - dmg);
+        nearestRoarTarget.eatFlash = 0.25;
+        nearestRoarTarget.venomTimer = Math.min(3.0, VENOM_DURATION);
+        nearestRoarTarget.venomTickAccum = 0;
+        nearestRoarTarget.venomOwnerIsPlayer = false;
+        spawnBurst(sim, nearestRoarTarget.x, nearestRoarTarget.y, '#4ADE80', 8);
+        if (nearestRoarTarget.isPlayer) {
+          soundFX.playEvade();
+          sim.floatingTexts.push({
+            x: nearestRoarTarget.x,
+            y: nearestRoarTarget.y - nearestRoarTarget.radius - 12,
+            text: `${ai.name} STAB! -${dmg}`,
+            color: '#4ADE80',
+            life: 1.0,
+            maxLife: 1.0,
+            scale: 1.02,
+          });
+        }
+      }
+    }
+
     // Bot occasional F Fire trail or friendly Emote
     if ((ai.flameTrailTimer ?? 0) <= 0 && Math.random() < 0.045) {
       ai.flameTrailTimer = 3.2;
@@ -1149,6 +1599,7 @@ function updateAiDragon(
         let bestCloud: MountainCloud | null = null;
         let bestCloudDist = 520;
         for (const c of clouds) {
+          if (c.fadeState === 'fading' || c.fadeState === 'gone') continue;
           const cd = Math.hypot(c.x - ai.x, c.y - ai.y);
           if (cd < bestCloudDist) {
             bestCloudDist = cd;
@@ -1222,6 +1673,12 @@ function updateAiDragon(
   const baseSpeed = Math.max(138, 224 - (ai.radius - 20) * 0.8);
   const desiredSpeed = baseSpeed * (ai.isBoosting ? 1.35 : 1.0);
   ai.speed += (desiredSpeed - ai.speed) * (1 - Math.exp(-8 * dt));
+  ai.isFlying =
+    ai.isBoosting ||
+    ai.aiState === 'hunt' ||
+    ai.aiState === 'flee' ||
+    ai.aiState === 'hide' ||
+    ai.speed >= 175;
   ai.vx = Math.cos(ai.angle) * ai.speed;
   ai.vy = Math.sin(ai.angle) * ai.speed;
 
@@ -1244,8 +1701,17 @@ function clampToKingdom(d: Dragon) {
 
 function animateDragonParts(d: Dragon, dt: number) {
   const speedRatio = d.speed / 200;
-  d.wingPhase += dt * (7.2 + speedRatio * 4.8);
-  d.tailPhase += dt * (5.2 + speedRatio * 3.2);
+  const flying = d.isFlying !== false;
+  const targetFold = flying ? 0 : 1;
+  d.wingFold =
+    (d.wingFold ?? targetFold) + (targetFold - (d.wingFold ?? targetFold)) * (1 - Math.exp(-8.5 * dt));
+
+  if (flying) {
+    d.wingPhase += dt * (7.2 + speedRatio * 4.8);
+  } else {
+    d.walkPhase = (d.walkPhase ?? 0) + dt * (d.speed > 18 ? 4.8 + speedRatio * 5.2 : 0);
+  }
+  d.tailPhase += dt * ((flying ? 5.2 : 3.2) + speedRatio * 3.2);
 
   d.blinkTimer -= dt;
   if (d.blinkTimer <= 0) {
@@ -1260,8 +1726,12 @@ function animateDragonParts(d: Dragon, dt: number) {
 }
 
 function applyTreasureGain(sim: SimulationState, d: Dragon, t: Treasure) {
-  const awardedValue =
-    d.isPlayer && sim.crownActive ? Math.round(t.value * 1.4) : t.value;
+  if (d.isPlayer) {
+    bumpPlayerCombo(sim);
+  }
+  const crownMult = d.isPlayer && sim.crownActive ? 1.4 : 1.0;
+  const comboMult = d.isPlayer ? sim.comboMultiplier : 1.0;
+  const awardedValue = Math.round(t.value * crownMult * comboMult);
   d.score += awardedValue;
   d.mass += t.massGain;
   d.radius = massToRadius(d.mass);
@@ -1297,7 +1767,10 @@ function applyTreasureGain(sim: SimulationState, d: Dragon, t: Treasure) {
     sim.floatingTexts.push({
       x: t.x,
       y: t.y - 12,
-      text: `+${awardedValue}`,
+      text:
+        sim.comboMultiplier > 1.05
+          ? `+${awardedValue} (x${sim.comboMultiplier.toFixed(1)})`
+          : `+${awardedValue}`,
       color: burstColor,
       life: 0.85,
       maxLife: 0.85,
@@ -1378,17 +1851,12 @@ export function computeLeaderboard(sim: SimulationState): {
   };
 }
 
-export function buildGameSummary(sim: SimulationState): GameSummary {
-  const prevBest = loadBestScore();
-  const isNewBest = sim.player.score > prevBest;
-  const bestScore = Math.max(prevBest, sim.player.score);
-  if (isNewBest) {
-    try {
-      localStorage.setItem(BEST_SCORE_STORAGE_KEY, String(bestScore));
-    } catch {
-      // ignore storage errors
-    }
-  }
+export function buildGameSummary(
+  sim: SimulationState,
+  prevBestScore = 0
+): GameSummary {
+  const isNewBest = sim.player.score > prevBestScore;
+  const bestScore = Math.max(prevBestScore, sim.player.score);
 
   const rival = sim.featuredRivalId
     ? sim.aiDragons.find((d) => d.id === sim.featuredRivalId) || null
@@ -1409,15 +1877,6 @@ export function buildGameSummary(sim: SimulationState): GameSummary {
     rivalFinalScore: rival?.score,
     rivalName: rival?.name ?? sim.featuredRivalName ?? undefined,
   };
-}
-
-export function loadBestScore(): number {
-  try {
-    const raw = localStorage.getItem(BEST_SCORE_STORAGE_KEY);
-    return raw ? Math.max(0, parseInt(raw, 10) || 0) : 0;
-  } catch {
-    return 0;
-  }
 }
 
 function normalizeAngle(a: number): number {

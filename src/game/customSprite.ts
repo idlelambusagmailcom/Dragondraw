@@ -112,26 +112,7 @@ export function drawStarterDragonOutline(ctx: CanvasRenderingContext2D, size: nu
   ctx.fill();
   ctx.stroke();
 
-  // Symmetrical rounded dragon wings
-  for (const side of [-1, 1]) {
-    ctx.save();
-    ctx.translate(r * 0.06, side * r * 0.34);
-    ctx.scale(1, side);
-
-    ctx.fillStyle = '#F8FAFC';
-    ctx.beginPath();
-    ctx.moveTo(r * 0.16, 0);
-    ctx.quadraticCurveTo(r * 0.36, r * 0.85, -r * 0.08, r * 1.25);
-    ctx.quadraticCurveTo(-r * 0.35, r * 1.0, -r * 0.44, r * 0.72);
-    ctx.quadraticCurveTo(-r * 0.65, r * 0.56, -r * 0.58, r * 0.22);
-    ctx.quadraticCurveTo(-r * 0.4, 0, r * 0.16, 0);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Plump oval body
+  // Plump oval body (wingless template so wings aren't baked into custom drawings)
   ctx.fillStyle = '#FFFFFF';
   ctx.beginPath();
   ctx.ellipse(-r * 0.06, 0, r * 0.72, r * 0.54, 0, 0, Math.PI * 2);

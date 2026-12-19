@@ -2,6 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Cloud, RotateCcw, Trophy } from 'lucide-react';
 import { computeRandomOppositeEvadeAngle } from '../../game/abilities';
 import { DRAGON_PALETTES } from '../../game/constants';
+import {
+  FLAME_CONE_HALF,
+  getFlameOrigin,
+  getFlameRange,
+  getRoarOrigin,
+  getRoarRange,
+  ROAR_CONE_HALF,
+} from '../../game/lobbyCanvas';
 import { drawCuteDragon, drawEnergyBlasts, drawScorchMarks } from '../../game/renderer';
 import {
   Dragon,
@@ -265,10 +273,24 @@ export const CloudSeekGame: React.FC<CloudSeekGameProps> = ({
             player.activeEmote = '🔥';
             player.activeEmoteTimer = 3.8;
             player.flameTrailTimer = 3.8;
+            const origin = getFlameOrigin(player);
+            const flameRange = getFlameRange(player.radius);
+            energyBlasts.push({
+              x: origin.x,
+              y: origin.y,
+              angle: player.angle,
+              radius: Math.max(12, player.radius * 0.25),
+              maxRadius: flameRange,
+              color: '#F97316',
+              life: 0.58,
+              maxLife: 0.58,
+              kind: 'flame',
+              coneHalf: FLAME_CONE_HALF,
+            });
             scorchMarks.push({
-              x: player.x,
-              y: player.y,
-              radius: 12,
+              x: origin.x + Math.cos(player.angle) * (flameRange * 0.45),
+              y: origin.y + Math.sin(player.angle) * (flameRange * 0.45),
+              radius: 14,
               angle: player.angle,
               life: 4.5,
               maxLife: 4.5,
@@ -278,15 +300,18 @@ export const CloudSeekGame: React.FC<CloudSeekGameProps> = ({
           } else if (act === 'roar') {
             player.activeEmote = '⚡';
             player.activeEmoteTimer = 2.4;
+            const origin = getRoarOrigin(player);
             energyBlasts.push({
-              x: player.x + Math.cos(player.angle) * (player.radius * 0.8),
-              y: player.y + Math.sin(player.angle) * (player.radius * 0.8),
+              x: origin.x,
+              y: origin.y,
               angle: player.angle,
               radius: 24,
-              maxRadius: 310,
+              maxRadius: getRoarRange(player.radius),
               color: '#38BDF8',
               life: 0.65,
               maxLife: 0.65,
+              kind: 'roar',
+              coneHalf: ROAR_CONE_HALF,
             });
             soundFX.playRoar();
           } else if (act === 'evade' && (player.evadeCooldown ?? 0) <= 0) {
@@ -358,7 +383,7 @@ export const CloudSeekGame: React.FC<CloudSeekGameProps> = ({
           while (diff < -Math.PI) diff += Math.PI * 2;
           player.angle += Math.sign(diff) * Math.min(Math.abs(diff), 8.6 * dt);
 
-          const boostHeld = keys.has('Space') || keys.has('ShiftLeft');
+          const boostHeld = keys.has('ShiftLeft') || keys.has('ShiftRight');
           player.isBoosting = boostHeld && isMoving && player.stamina > 8;
           if (player.isBoosting) player.stamina = Math.max(0, player.stamina - 35 * dt);
           else player.stamina = Math.min(100, player.stamina + 25 * dt);
@@ -631,7 +656,7 @@ export const CloudSeekGame: React.FC<CloudSeekGameProps> = ({
               </span>
             </div>
             <div className="text-[11px] text-slate-400">
-              WASD fly · Space boost · Q Evade · F Fire · R Roar · Hide in clouds!
+              WASD fly · Shift boost · Q Evade · F Fire · R Roar · Hide in clouds!
             </div>
           </div>
         </div>

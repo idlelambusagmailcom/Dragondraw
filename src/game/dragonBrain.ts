@@ -1,4 +1,4 @@
-import { MinigameId } from '../types/game';
+import type { MinigameId } from '../types/game.ts';
 
 export interface DragonPersonaPayload {
   id: string;
@@ -37,7 +37,15 @@ export type LobbyTargetZone =
   | 'crowntag'
   | 'dressing'
   | 'shop'
-  | 'fountain';
+  | 'fountain'
+  | 'cozy_home'
+  | 'armory'
+  | 'alchemist'
+  | 'tavern'
+  | 'hatchery'
+  | 'training'
+  | 'flame_hopper'
+  | 'flamehopper';
 
 interface TypingProfile {
   yourPool: string[];
@@ -363,6 +371,7 @@ const GAME_NAMES: Record<MinigameId, string> = {
   frostglide: 'Frostglide Slalom',
   elderboss: 'Elder Siege Raid',
   crowntag: 'Crown Tag Frenzy',
+  flamehopper: 'The Flame Hopper (2D)',
 };
 
 const ALL_GAMES: MinigameId[] = [
@@ -376,6 +385,7 @@ const ALL_GAMES: MinigameId[] = [
   'frostglide',
   'elderboss',
   'crowntag',
+  'flamehopper',
 ];
 const ALL_ZONES: LobbyTargetZone[] = [
   'battle',
@@ -1113,6 +1123,38 @@ export function generateDragonChatter(params: {
       fountain: [
         `dont forget to grab your once-a-day Fountain of Sparks Scales before leaving!`,
         `if u attack dragons in Courtyard watch out for Armored Soldiers spawning on ur bounty!!`,
+      ],
+      flamehopper: [
+        `trying to beat The Flame Hopper (2D) without touching a single lava saw!`,
+        `holding D to move forward + Space to flap wings in Flame Hopper takes serious rhythm`,
+      ],
+      cozy_home: [
+        `just decorated my Cozy Hoard Lair with a golden egg pedestal and plush cushion`,
+        `taking a cozy nap in the North Courtyard home restores my energy`,
+      ],
+      hatchery: [
+        `checking on the baby dragonets and eggs inside the Royal Hatchery & Playroom!!`,
+        `one of the Ember Eggs in the Hatchery almost hatched when I sang to it lol`,
+      ],
+      training: [
+        `practicing drills on the Training Academy console before queueing up for Battle Colosseum`,
+        `the Training Academy sparring dummy helps warm up Flame Breath and Roar combos`,
+      ],
+      flame_hopper: [
+        `heading into the 2D Flame Hopper Arcade in the North Outer Square!!`,
+        `remember D moves forward and stops when released, Space flaps wings in Flame Hopper`,
+      ],
+      armory: [
+        `getting my wing scales tempered at the Royal Guard Armory in the West Outer Square!`,
+        `reading the Guard Codex in the Armory so I know when Guards bring reinforcements`,
+      ],
+      alchemist: [
+        `brewing Gale Wing Tonics at the Alchemist Sanctum in the West Outer Square`,
+        `the bubbling arcane cauldron makes the whole West Outer Square glow purple`,
+      ],
+      tavern: [
+        `grabbing Cinder Marshmallow Cocoa at Wyrmhearth Tavern in the South Outer Square`,
+        `hearing wild kingdom rumors from Barkeep Ember inside the open-air Tavern`,
       ],
     };
 

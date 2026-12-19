@@ -69,6 +69,19 @@ export interface Dragon {
   evadeAngle?: number;
   hp?: number;
   maxHp?: number;
+  isFlying?: boolean;
+  wingFold?: number;
+  walkPhase?: number;
+  speechBubble?: string | null;
+  speechTimer?: number;
+  tailStabTimer?: number;
+  tailStabCooldown?: number;
+  tailStabAngle?: number;
+  tailStabZone?: 'FRONT' | 'LEFT' | 'RIGHT' | 'BELOW';
+  venomTimer?: number;
+  venomTickAccum?: number;
+  venomOwnerIsPlayer?: boolean;
+  koClaimed?: boolean;
 }
 
 export type CosmeticSlot = 'hat' | 'accessory' | 'trail';
@@ -160,6 +173,9 @@ export interface MountainCloud {
   driftPhase: number;
   driftSpeed: number;
   puffs: CloudPuff[];
+  fadeState?: 'visible' | 'fading' | 'gone' | 'respawning';
+  opacity?: number;
+  respawnTimer?: number;
 }
 
 export interface Particle {
@@ -193,6 +209,8 @@ export interface EnergyBlast {
   color: string;
   life: number;
   maxLife: number;
+  kind?: 'roar' | 'flame';
+  coneHalf?: number;
 }
 
 export interface FloatingText {
@@ -242,6 +260,7 @@ export interface KingdomLandmark {
 export type AppScreen =
   | 'HOME_CENTER'
   | 'FLAME_HOPPER'
+  | 'MINIGAME_FLAMEHOPPER'
   | 'BATTLE_MODE'
   | 'MINIGAME_RINGS'
   | 'MINIGAME_COINS'
@@ -263,7 +282,8 @@ export type MinigameId =
   | 'lavaleap'
   | 'frostglide'
   | 'elderboss'
-  | 'crowntag';
+  | 'crowntag'
+  | 'flamehopper';
 
 export type FriendStatus = 'none' | 'pending_outgoing' | 'pending_incoming' | 'friends';
 
@@ -326,6 +346,12 @@ export interface LobbyAiDragon extends Dragon {
   waitTimer: number;
   liveStatus: string;
   lastBountyShoutAt?: number;
+  confinedZoneId?: 'hatchery' | 'playroom' | 'tavern';
+  creatureForm?: 'dragon' | 'dragonet' | 'egg';
+  eggColor?: string;
+  playPartnerId?: string | null;
+  defeatedTimer?: number;
+  hurtRegenDelay?: number;
 }
 
 export interface LobbyGuardSoldier {
@@ -343,6 +369,11 @@ export interface LobbyGuardSoldier {
   hitFlash: number;
   swingPhase: number;
   shieldColor: string;
+  patrolWaypointIndex?: number;
+  patrolWaitTimer?: number;
+  wingPhase?: number;
+  venomTimer?: number;
+  venomTickAccum?: number;
 }
 
 export interface LobbyZone {
@@ -366,6 +397,9 @@ export interface LobbyZone {
     | 'hatchery'
     | 'training'
     | 'flamehopper'
+    | 'flame_hopper'
+    | 'playroom'
+    | 'tavern'
     | 'portal';
   title: string;
   subtitle: string;

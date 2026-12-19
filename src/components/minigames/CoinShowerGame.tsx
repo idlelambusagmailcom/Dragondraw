@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, RotateCcw, Trophy } from 'lucide-react';
 import { computeRandomOppositeEvadeAngle } from '../../game/abilities';
+import {
+  FLAME_CONE_HALF,
+  getFlameOrigin,
+  getFlameRange,
+  getRoarOrigin,
+  getRoarRange,
+  ROAR_CONE_HALF,
+} from '../../game/lobbyCanvas';
 import { drawCuteDragon, drawEnergyBlasts, drawScorchMarks } from '../../game/renderer';
 import {
   Dragon,
@@ -258,10 +266,24 @@ export const CoinShowerGame: React.FC<CoinShowerGameProps> = ({
           }
           if (kind === 'flame') {
             player.flameTrailTimer = 4.0;
+            const origin = getFlameOrigin(player);
+            const flameRange = getFlameRange(player.radius);
+            energyBlasts.push({
+              x: origin.x,
+              y: origin.y,
+              angle: player.angle,
+              radius: Math.max(12, player.radius * 0.25),
+              maxRadius: flameRange,
+              color: '#F97316',
+              life: 0.58,
+              maxLife: 0.58,
+              kind: 'flame',
+              coneHalf: FLAME_CONE_HALF,
+            });
             scorchMarks.push({
-              x: player.x,
-              y: player.y,
-              radius: 13,
+              x: origin.x + Math.cos(player.angle) * (flameRange * 0.45),
+              y: origin.y + Math.sin(player.angle) * (flameRange * 0.45),
+              radius: 14,
               angle: player.angle,
               life: 4.5,
               maxLife: 4.5,
@@ -269,18 +291,19 @@ export const CoinShowerGame: React.FC<CoinShowerGameProps> = ({
             });
             soundFX.playFlame();
           } else if (kind === 'roar') {
-            const bx = player.x + Math.cos(player.angle) * (player.radius * 0.85);
-            const by = player.y + Math.sin(player.angle) * (player.radius * 0.85);
-            const blastRange = 330;
+            const origin = getRoarOrigin(player);
+            const blastRange = getRoarRange(player.radius);
             energyBlasts.push({
-              x: bx,
-              y: by,
+              x: origin.x,
+              y: origin.y,
               angle: player.angle,
               radius: 24,
               maxRadius: blastRange,
               color: '#38BDF8',
               life: 0.65,
               maxLife: 0.65,
+              kind: 'roar',
+              coneHalf: ROAR_CONE_HALF,
             });
             if ((player.roarCooldown ?? 0) <= 0) {
               player.roarCooldown = 4.5;
@@ -379,7 +402,7 @@ export const CoinShowerGame: React.FC<CoinShowerGameProps> = ({
           while (diff < -Math.PI) diff += Math.PI * 2;
           player.angle += Math.sign(diff) * Math.min(Math.abs(diff), 9.0 * dt);
 
-          const boostHeld = keys.has('Space') || keys.has('ShiftLeft');
+          const boostHeld = keys.has('ShiftLeft') || keys.has('ShiftRight');
           player.isBoosting = boostHeld && isMoving && stunTimer <= 0;
           const spd = !isMoving ? 0 : stunTimer > 0 ? 115 : player.isBoosting ? 385 : 295;
           player.x = Math.max(36, Math.min(vw - 36, player.x + Math.cos(player.angle) * spd * dt));

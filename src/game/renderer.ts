@@ -9,6 +9,7 @@ import {
   Treasure,
 } from '../types/game';
 import { ELDER_RADIUS_THRESHOLD, WORLD_HEIGHT, WORLD_WIDTH } from './constants';
+import { TAIL_STAB_DURATION } from './abilities';
 
 export interface RenderContextState {
   terrainCanvas: HTMLCanvasElement;
@@ -115,10 +116,15 @@ export function renderGameWorld(
     ctx.restore();
   }
 
-  // 4. Dragons sorted by size (smaller lower, Giant Elders fly slightly higher)
+  // 4. Dragons sorted by altitude (grounded first, flying on top!), then by size
   const visibleDragons = dragons
     .filter((d) => d.x >= minX && d.x <= maxX && d.y >= minY && d.y <= maxY)
-    .sort((a, b) => a.radius - b.radius);
+    .sort((a, b) => {
+      const aAir = a.isFlying ? 1 : 0;
+      const bAir = b.isFlying ? 1 : 0;
+      if (aAir !== bAir) return aAir - bAir;
+      return a.radius - b.radius;
+    });
 
   // Draw shadows first
   for (const d of visibleDragons) {
@@ -142,6 +148,7 @@ export function renderGameWorld(
   // 5. Fluffy Mountain Clouds (drawn ABOVE smaller dragons to shelter them!)
   for (let i = 0; i < clouds.length; i++) {
     const c = clouds[i];
+    if ((c.opacity ?? 1) <= 0.01) continue;
     if (
       c.x + c.radius * 1.5 < minX ||
       c.x - c.radius * 1.5 > maxX ||
@@ -155,11 +162,23 @@ export function renderGameWorld(
     drawMountainCloud(ctx, c, time, playerInsideThis, playerNearby, player.radius < ELDER_RADIUS_THRESHOLD);
   }
 
-  // If player is hidden inside a cloud, redraw a soft translucent overlay of player + name on top of the cloud
-  // so the player never loses sight of their cute dragon while tucked safely beneath the cloud!
+  // When the player is inside/under a cloud, softly reveal the player AND any other dragons
+  // tucked under clouds (smaller or bigger than you), as long as they are NOT flying above as Giant Elders!
   if (player.isHiddenInCloud) {
     ctx.save();
     ctx.globalAlpha = 0.72;
+    for (const d of visibleDragons) {
+      if (d.isPlayer) continue;
+      if (!d.isHiddenInCloud) continue;
+      if (d.radius >= ELDER_RADIUS_THRESHOLD) continue;
+      const relation =
+        d.radius >= player.radius * 1.15
+          ? 'danger'
+          : player.radius >= d.radius * 1.15
+            ? 'prey'
+            : 'neutral';
+      drawCuteDragon(ctx, d, time, false, relation);
+    }
     drawCuteDragon(ctx, player, time, false, 'self');
     ctx.restore();
   }
@@ -350,23 +369,31 @@ function drawTreasure(ctx: CanvasRenderingContext2D, t: Treasure, time: number) 
 
 function drawDragonShadow(ctx: CanvasRenderingContext2D, d: Dragon) {
   const r = d.radius;
-  const flap = Math.sin(d.wingPhase);
+  const wingFold = typeof d.wingFold === 'number' ? d.wingFold : d.isFlying === false ? 1 : 0;
+  const airFactor = 1 - wingFold;
+  const flap = Math.sin(d.wingPhase) * airFactor;
   ctx.save();
-  ctx.translate(d.x + r * 0.55, d.y + r * 0.85);
+  ctx.translate(
+    d.x + r * (0.2 + airFactor * 0.35),
+    d.y + r * (0.26 + airFactor * 0.59)
+  );
   ctx.rotate(d.angle);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+  ctx.fillStyle = `rgba(15, 23, 42, ${0.28 - airFactor * 0.06})`;
 
   // Body shadow
   ctx.beginPath();
-  ctx.ellipse(0, 0, r * 0.95, r * 0.56, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 0, r * (0.86 + airFactor * 0.09), r * (0.58 - airFactor * 0.02), 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Wing shadows
-  const wingSpan = r * (1.25 - flap * 0.18);
-  ctx.beginPath();
-  ctx.ellipse(-r * 0.05, -wingSpan * 0.72, r * 0.52, wingSpan * 0.55, -0.2, 0, Math.PI * 2);
-  ctx.ellipse(-r * 0.05, wingSpan * 0.72, r * 0.52, wingSpan * 0.55, 0.2, 0, Math.PI * 2);
-  ctx.fill();
+  // Wing shadows only appear when wings unfold in flight
+  if (airFactor > 0.08) {
+    ctx.globalAlpha = airFactor;
+    const wingSpan = r * (1.25 - flap * 0.18) * (0.45 + airFactor * 0.55);
+    ctx.beginPath();
+    ctx.ellipse(-r * 0.05, -wingSpan * 0.72, r * 0.52, wingSpan * 0.55, -0.2, 0, Math.PI * 2);
+    ctx.ellipse(-r * 0.05, wingSpan * 0.72, r * 0.52, wingSpan * 0.55, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   ctx.restore();
 }
@@ -380,13 +407,21 @@ export function drawCuteDragon(
 ) {
   const r = d.radius;
   const isElder = r >= ELDER_RADIUS_THRESHOLD;
-  const flap = Math.sin(d.wingPhase); // -1 to 1
+  const wingFold = typeof d.wingFold === 'number' ? d.wingFold : d.isFlying === false ? 1 : 0;
+  const airFactor = Math.max(0, Math.min(1, 1 - wingFold));
+  const flap = Math.sin(d.wingPhase) * airFactor; // -1 to 1 when flying, 0 when wings folded
   const wingSpread = 1.0 + flap * 0.22;
-  const tailWag = Math.sin(d.tailPhase) * 0.34;
+  const walkPhase = d.walkPhase ?? 0;
+  const walkStride = wingFold * Math.min(1, Math.max(0, (d.speed - 16) / 110));
+  const tailWag = Math.sin(d.tailPhase) * (0.2 + airFactor * 0.14);
   const p = d.palette;
 
   ctx.save();
   ctx.translate(d.x, d.y);
+  if (!isPreview && airFactor > 0.01) {
+    const liftScale = 1 + airFactor * 0.065;
+    ctx.scale(liftScale, liftScale);
+  }
 
   // Subtle danger/prey ring on world map (not in preview)
   if (!isPreview && !d.isPlayer) {
@@ -449,14 +484,32 @@ export function drawCuteDragon(
     drawDragonCape(ctx, r, d.tailPhase);
   } else if (d.cosmetics?.accessory === 'acc_scarf') {
     drawDragonScarfTail(ctx, r, d.tailPhase);
-  } else if (d.cosmetics?.accessory === 'acc_angelwings') {
-    drawDragonAngelWings(ctx, r, flap);
+  } else if (d.cosmetics?.accessory === 'acc_angelwings' && wingFold < 0.85) {
+    drawDragonAngelWings(ctx, r, flap, wingFold);
   }
 
   if (d.customSprite) {
+    // Walking paws peeking beneath belly when standing/walking
+    if (wingFold > 0.2) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, (wingFold - 0.2) / 0.45);
+      ctx.fillStyle = p.secondary;
+      for (const side of [-1, 1]) {
+        const frontStride = Math.sin(walkPhase + (side < 0 ? 0 : Math.PI)) * r * 0.14 * walkStride;
+        const rearStride = Math.sin(walkPhase + (side < 0 ? Math.PI : 0)) * r * 0.14 * walkStride;
+        ctx.beginPath();
+        ctx.ellipse(r * 0.2 + frontStride, side * r * 0.56, r * 0.16, r * 0.12, side * 0.25, 0, Math.PI * 2);
+        ctx.ellipse(-r * 0.32 + rearStride, side * r * 0.56, r * 0.17, r * 0.12, side * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
     const drawSize = r * 4.16;
     ctx.save();
-    ctx.scale(1 - flap * 0.025, 1 + flap * 0.065);
+    // Standing/walking: slightly tucked narrower profile; flying: lively flapping stretch
+    const stanceWidth = 1 - wingFold * 0.12;
+    ctx.scale(1 - flap * 0.035, (1 + flap * 0.11) * stanceWidth);
     ctx.drawImage(d.customSprite, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
     ctx.restore();
 
@@ -548,120 +601,193 @@ export function drawCuteDragon(
       ctx.restore();
     }
   } else {
-    // 1. Wiggly Tapering Tail
+    // 1. Long Wiggly Tapering Tail (2x length) with Venomous Stinger Tip
   ctx.save();
-  const tailLen = r * 1.25;
-  const tipX = -r * 0.65 - tailLen;
-  const tipY = Math.sin(d.tailPhase) * r * 0.45;
-  const midX = -r * 0.65 - tailLen * 0.5;
-  const midY = tailWag * r * 0.55;
+  const tailLen = r * 2.5;
+  const stabTimer = d.tailStabTimer ?? 0;
+  const isStabbing = stabTimer > 0;
+  const stabProgress = isStabbing ? 1 - Math.min(1, stabTimer / TAIL_STAB_DURATION) : 0;
+  const stabPulse = isStabbing ? Math.sin(stabProgress * Math.PI) : 0;
+
+  // Compute local tip coordinates (whip around toward target direction when stabbing!)
+  let tipX = -r * 0.65 - tailLen;
+  let tipY = Math.sin(d.tailPhase) * r * 0.68;
+  let midX = -r * 0.65 - tailLen * 0.48;
+  let midY = tailWag * r * 0.85;
+  let ctrl2X = -r * 0.65 - tailLen * 0.78;
+  let ctrl2Y = Math.cos(d.tailPhase * 0.8) * r * 0.52;
+
+  if (isStabbing) {
+    let relStab = (d.tailStabAngle ?? d.angle) - d.angle;
+    while (relStab > Math.PI) relStab -= Math.PI * 2;
+    while (relStab < -Math.PI) relStab += Math.PI * 2;
+    const baseX = -r * 0.65;
+    const isSideStab =
+      d.tailStabZone === 'LEFT' ||
+      d.tailStabZone === 'RIGHT' ||
+      (!d.tailStabZone && Math.abs(relStab) > 0.65);
+
+    if (isSideStab) {
+      // Target is LEFT or RIGHT -> whip the tail cleanly from that side without extending
+      const swingSide = d.tailStabZone === 'LEFT' ? -1 : d.tailStabZone === 'RIGHT' ? 1 : relStab >= 0 ? 1 : -1;
+      let deltaFromRear = relStab - Math.PI;
+      while (deltaFromRear > Math.PI) deltaFromRear -= Math.PI * 2;
+      while (deltaFromRear < -Math.PI) deltaFromRear += Math.PI * 2;
+      if (Math.abs(deltaFromRear) < 0.01) deltaFromRear = swingSide * Math.PI;
+      const swingAngle = Math.PI + deltaFromRear * stabPulse;
+      const midAngle = Math.PI + deltaFromRear * stabPulse * 0.55 + swingSide * 0.28 * stabPulse;
+      const ctrl2Angle = Math.PI + deltaFromRear * stabPulse * 0.85 + swingSide * 0.14 * stabPulse;
+
+      tipX = baseX + Math.cos(swingAngle) * tailLen;
+      tipY = Math.sin(swingAngle) * tailLen;
+      midX = baseX + Math.cos(midAngle) * (tailLen * 0.48);
+      midY = Math.sin(midAngle) * (tailLen * 0.48);
+      ctrl2X = baseX + Math.cos(ctrl2Angle) * (tailLen * 0.78);
+      ctrl2Y = Math.sin(ctrl2Angle) * (tailLen * 0.78);
+    } else {
+      // Target is FRONT or BELOW (or no side target) -> curl straight underneath/below the belly
+      // (no sideways swing, strictly constant tailLen!)
+      const forwardFrac = stabPulse;
+      const dirX = Math.cos(relStab);
+      const dirY = Math.sin(relStab);
+      const endTipX = baseX + dirX * tailLen;
+      const endTipY = dirY * tailLen;
+
+      // Slide cleanly down the centerline underneath the dragon (tucking under belly then poking out front)
+      const restTipX = baseX - tailLen;
+      const restTipY = Math.sin(d.tailPhase) * r * 0.68 * (1 - forwardFrac);
+      // Use a smooth cosine arc along X so it visually dips under the body and emerges straight ahead
+      const archProgress = Math.cos((1 - forwardFrac) * Math.PI); // -1 at rest -> +1 at peak
+      const clampedX = baseX + archProgress * tailLen;
+      const blendedTipX =
+        d.tailStabZone === 'BELOW'
+          ? baseX + (dirX * tailLen * 0.65 - tailLen * (1 - forwardFrac)) * (0.4 + 0.6 * forwardFrac)
+          : Math.min(endTipX, clampedX);
+      const blendedTipY =
+        d.tailStabZone === 'BELOW'
+          ? restTipY + endTipY * 0.55 * forwardFrac
+          : restTipY * (1 - forwardFrac) + endTipY * forwardFrac * 0.45;
+
+      tipX = Math.max(restTipX, Math.min(endTipX, blendedTipX));
+      tipY = blendedTipY;
+      // Keep control points straight along the centerline under the belly (never bulging left/right!)
+      midX = baseX + (tipX - baseX) * 0.38;
+      midY = tipY * 0.25;
+      ctrl2X = baseX + (tipX - baseX) * 0.72;
+      ctrl2Y = tipY * 0.65;
+    }
+  }
 
   ctx.fillStyle = p.primary;
   ctx.strokeStyle = p.secondary;
   ctx.lineWidth = Math.max(2, r * 0.09);
   ctx.beginPath();
   ctx.moveTo(-r * 0.52, -r * 0.24);
-  ctx.quadraticCurveTo(midX, midY - r * 0.15, tipX, tipY);
-  ctx.quadraticCurveTo(midX, midY + r * 0.15, -r * 0.52, r * 0.24);
+  ctx.bezierCurveTo(midX, midY - r * 0.16, ctrl2X, ctrl2Y - r * 0.11, tipX, tipY);
+  ctx.bezierCurveTo(ctrl2X, ctrl2Y + r * 0.11, midX, midY + r * 0.16, -r * 0.52, r * 0.24);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Cute tail tip (heart if hearts pattern, else rounded spade!)
+  // Venom slash trail during active stab
+  if (isStabbing) {
+    ctx.save();
+    ctx.strokeStyle = '#4ADE80';
+    ctx.globalAlpha = 0.8 * stabPulse;
+    ctx.lineWidth = Math.max(3, r * 0.18);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.65, 0);
+    ctx.bezierCurveTo(midX, midY, ctrl2X, ctrl2Y, tipX, tipY);
+    ctx.stroke();
+    ctx.strokeStyle = '#C084FC';
+    ctx.lineWidth = Math.max(1.5, r * 0.08);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Sharp Venomous Stinger Tip (emerald-violet venom glow at tail end!)
   ctx.save();
+  const tipAngle = Math.atan2(tipY - ctrl2Y, tipX - ctrl2X);
   ctx.translate(tipX, tipY);
-  ctx.rotate(tailWag * 0.7);
-  ctx.fillStyle = p.accent;
-  ctx.strokeStyle = p.secondary;
+  ctx.rotate(tipAngle);
+
+  // Subtle venom aura around stinger tip (flares brightly when stabbing)
+  const glowR = isStabbing ? r * (0.48 + 0.35 * stabPulse) : r * 0.28;
+  const glowGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, glowR);
+  glowGrad.addColorStop(0, isStabbing ? 'rgba(74, 222, 128, 0.92)' : 'rgba(74, 222, 128, 0.42)');
+  glowGrad.addColorStop(0.55, isStabbing ? 'rgba(168, 85, 247, 0.58)' : 'rgba(168, 85, 247, 0.16)');
+  glowGrad.addColorStop(1, 'rgba(34, 197, 94, 0)');
+  ctx.fillStyle = glowGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = isStabbing ? '#4ADE80' : p.accent;
+  ctx.strokeStyle = isStabbing ? '#14532D' : p.secondary;
   ctx.lineWidth = Math.max(1.5, r * 0.06);
-  if (d.pattern === 'hearts') {
-    drawTinyHeart(ctx, 0, 0, r * 0.24);
+  if (d.pattern === 'hearts' && !isStabbing) {
+    drawTinyHeart(ctx, 0, 0, r * 0.25);
     ctx.fill();
     ctx.stroke();
   } else {
+    // Sleek barbed venomous stinger blade
     ctx.beginPath();
-    ctx.moveTo(-r * 0.22, 0);
-    ctx.quadraticCurveTo(-r * 0.02, -r * 0.22, r * 0.12, 0);
-    ctx.quadraticCurveTo(-r * 0.02, r * 0.22, -r * 0.22, 0);
-    ctx.fill();
-    ctx.stroke();
-  }
-  ctx.restore();
-  ctx.restore();
-
-  // 2. Cute Stubby Little Paws (tucked cleanly near flanks)
-  ctx.fillStyle = p.secondary;
-  for (const side of [-1, 1]) {
-    ctx.beginPath();
-    ctx.ellipse(-r * 0.32, side * r * 0.54, r * 0.18, r * 0.13, side * 0.4, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // 3. Cute Rounded Dragon Wings (symmetrical, soft curves, smooth flap)
-  for (const side of [-1, 1]) {
-    ctx.save();
-    ctx.translate(r * 0.06, side * r * 0.35);
-    ctx.scale(1, side);
-    ctx.rotate(-0.18 + flap * 0.22);
-
-    const wSpan = r * 1.18 * wingSpread;
-    const wChord = r * 0.78;
-
-    // Wing membrane
-    ctx.fillStyle = p.wing;
-    ctx.strokeStyle = p.wingEdge;
-    ctx.lineWidth = Math.max(2, r * 0.08);
-    ctx.beginPath();
-    ctx.moveTo(r * 0.15, 0);
-    ctx.quadraticCurveTo(r * 0.35, wSpan * 0.65, -r * 0.05, wSpan);
-    // Scalloped cute trailing edge
-    ctx.quadraticCurveTo(-wChord * 0.35, wSpan * 0.82, -wChord * 0.48, wSpan * 0.58);
-    ctx.quadraticCurveTo(-wChord * 0.72, wSpan * 0.44, -wChord * 0.66, wSpan * 0.18);
-    ctx.quadraticCurveTo(-wChord * 0.45, 0, r * 0.15, 0);
+    ctx.moveTo(r * 0.34, 0);
+    ctx.quadraticCurveTo(-r * 0.04, -r * 0.22, -r * 0.22, -r * 0.1);
+    ctx.lineTo(-r * 0.1, 0);
+    ctx.lineTo(-r * 0.22, r * 0.1);
+    ctx.quadraticCurveTo(-r * 0.04, r * 0.22, r * 0.34, 0);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
-
-    // Soft inner wing rib
-    ctx.strokeStyle = p.wingEdge;
-    ctx.lineWidth = Math.max(1.2, r * 0.045);
-    ctx.globalAlpha = 0.45;
+    // Venom drop bead on tip
+    ctx.fillStyle = '#86EFAC';
     ctx.beginPath();
-    ctx.moveTo(0, r * 0.1);
-    ctx.quadraticCurveTo(-wChord * 0.15, wSpan * 0.5, -wChord * 0.42, wSpan * 0.55);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
+    ctx.arc(r * 0.3, 0, Math.max(2, r * 0.075), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.restore();
 
-    // Wing skin patterns!
-    if (d.pattern === 'spots') {
-      ctx.fillStyle = p.belly;
+  // 2. Cute Stubby Little Paws (animated quadruped gait when walking, tucked when flying)
+  ctx.fillStyle = p.secondary;
+  for (const side of [-1, 1]) {
+    const rearStride = Math.sin(walkPhase + (side < 0 ? Math.PI : 0)) * r * 0.16 * walkStride;
+    ctx.beginPath();
+    ctx.ellipse(
+      -r * 0.34 + rearStride,
+      side * r * (0.52 + wingFold * 0.06),
+      r * 0.18,
+      r * 0.13,
+      side * 0.35 + rearStride * 0.4,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    if (wingFold > 0.12) {
+      const frontStride = Math.sin(walkPhase + (side < 0 ? 0 : Math.PI)) * r * 0.16 * walkStride;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, wingFold * 1.15);
       ctx.beginPath();
-      ctx.arc(-wChord * 0.12, wSpan * 0.48, r * 0.1, 0, Math.PI * 2);
-      ctx.arc(-wChord * 0.28, wSpan * 0.3, r * 0.075, 0, Math.PI * 2);
+      ctx.ellipse(
+        r * 0.22 + frontStride,
+        side * r * 0.51,
+        r * 0.16,
+        r * 0.12,
+        side * 0.25 + frontStride * 0.4,
+        0,
+        Math.PI * 2
+      );
       ctx.fill();
-    } else if (d.pattern === 'stars') {
-      ctx.fillStyle = p.horn;
-      drawFourPointStar(ctx, -wChord * 0.14, wSpan * 0.48, r * 0.13);
-      ctx.fill();
-    } else if (d.pattern === 'hearts') {
-      ctx.fillStyle = p.accent;
-      drawTinyHeart(ctx, -wChord * 0.14, wSpan * 0.52, r * 0.11);
-      ctx.fill();
-    } else if (d.pattern === 'stripes') {
-      ctx.strokeStyle = p.wingEdge;
-      ctx.lineWidth = Math.max(2, r * 0.07);
-      ctx.lineCap = 'round';
-      ctx.globalAlpha = 0.55;
-      ctx.beginPath();
-      ctx.moveTo(r * 0.05, wSpan * 0.35);
-      ctx.lineTo(-wChord * 0.28, wSpan * 0.38);
-      ctx.moveTo(-r * 0.02, wSpan * 0.65);
-      ctx.lineTo(-wChord * 0.25, wSpan * 0.65);
-      ctx.stroke();
-      ctx.globalAlpha = 1;
+      ctx.restore();
     }
+  }
 
-    ctx.restore();
+  // 3. Morphing Dragon Wings (under the body while spread, sweeping smoothly up over the back to fold)
+  if (wingFold < 0.45) {
+    drawMorphingDragonWings(ctx, d, r, flap, wingFold, wingSpread);
   }
 
   // 4. Plump Rounded Body
@@ -739,6 +865,11 @@ export function drawCuteDragon(
   ctx.ellipse(-r * 0.08, 0, r * 0.72, r * 0.54, 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
+
+  // 4b. Morphing Dragon Wings over the back as they tuck neatly into folded position
+  if (wingFold >= 0.45) {
+    drawMorphingDragonWings(ctx, d, r, flap, wingFold, wingSpread);
+  }
 
   if (d.cosmetics?.accessory === 'acc_backpack') {
     drawDragonBackpack(ctx, r, -r * 0.2);
@@ -992,6 +1123,30 @@ export function drawCuteDragon(
     ctx.restore();
   }
 
+  // Venom/Poison afflicted aura (emerald-violet bubbles rising around body)
+  if ((d.venomTimer ?? 0) > 0) {
+    ctx.save();
+    const venomPulse = 0.5 + 0.5 * Math.sin(time * 9);
+    ctx.strokeStyle = `rgba(74, 222, 128, ${0.42 + venomPulse * 0.28})`;
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 1.12, time * 2, time * 2 + Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    for (let b = 0; b < 4; b++) {
+      const ba = time * 2.8 + b * (Math.PI / 2);
+      const bx = Math.cos(ba) * r * (0.78 + 0.22 * Math.sin(time * 5 + b));
+      const by = Math.sin(ba) * r * (0.68 + 0.2 * Math.cos(time * 4 + b));
+      ctx.fillStyle = b % 2 === 0 ? '#4ADE80' : '#C084FC';
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath();
+      ctx.arc(bx, by, Math.max(2.5, r * 0.11), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   ctx.restore();
 }
 
@@ -1003,12 +1158,16 @@ function drawMountainCloud(
   playerNearby: boolean,
   playerCanHide: boolean
 ) {
+  const cloudFade = typeof c.opacity === 'number' ? Math.max(0, Math.min(1, c.opacity)) : 1;
+  if (cloudFade <= 0.01) return;
+
   ctx.save();
   ctx.translate(c.x, c.y);
 
   // Subtle safe-zone halo when player is near or inside
   if (playerCanHide && (playerInsideThis || playerNearby)) {
     ctx.save();
+    ctx.globalAlpha = cloudFade;
     ctx.strokeStyle = playerInsideThis
       ? 'rgba(110, 231, 183, 0.85)'
       : 'rgba(224, 242, 254, 0.5)';
@@ -1020,8 +1179,8 @@ function drawMountainCloud(
     ctx.restore();
   }
 
-  // Cloud opacity: fades gently when player is tucked inside so player stays visible
-  ctx.globalAlpha = playerInsideThis ? 0.48 : 0.93;
+  // Cloud opacity: fades gently when player is tucked inside and quickly when dispersed by Fire [F]
+  ctx.globalAlpha = (playerInsideThis ? 0.48 : 0.93) * cloudFade;
 
   // Soft cloud shadow beneath puffs
   ctx.fillStyle = '#CBD5E1';
@@ -1237,13 +1396,221 @@ function drawDragonScarfCollar(ctx: CanvasRenderingContext2D, r: number, xPos: n
   ctx.restore();
 }
 
-function drawDragonAngelWings(ctx: CanvasRenderingContext2D, r: number, flap: number) {
-  ctx.save();
+function lerpNum(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function parseColorRgb(color: string): [number, number, number] | null {
+  const c = color.trim();
+  if (c.startsWith('#')) {
+    const hex = c.slice(1);
+    const full =
+      hex.length === 3
+        ? hex
+            .split('')
+            .map((ch) => ch + ch)
+            .join('')
+        : hex;
+    if (full.length === 6) {
+      const n = parseInt(full, 16);
+      if (!Number.isNaN(n)) return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+  }
+  const m = c.match(/rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
+  return null;
+}
+
+function lerpColor(a: string, b: string, t: number): string {
+  const ra = parseColorRgb(a);
+  const rb = parseColorRgb(b);
+  if (!ra || !rb) return t < 0.5 ? a : b;
+  const r = Math.round(lerpNum(ra[0], rb[0], t));
+  const g = Math.round(lerpNum(ra[1], rb[1], t));
+  const bl = Math.round(lerpNum(ra[2], rb[2], t));
+  return `rgb(${r}, ${g}, ${bl})`;
+}
+
+/**
+ * Single continuous morphing wing animation between spread flying wings (wingFold = 0)
+ * and color-matched folded dorsal wings (wingFold = 1).
+ */
+function drawMorphingDragonWings(
+  ctx: CanvasRenderingContext2D,
+  d: Dragon,
+  r: number,
+  flap: number,
+  wingFold: number,
+  wingSpread: number
+) {
+  const p = d.palette;
+  const rawT = Math.max(0, Math.min(1, wingFold));
+  const e = rawT * rawT * (3 - 2 * rawT); // smoothstep ease-in-out
+  const wSpan = r * 1.38 * wingSpread;
+  const wChord = r * 0.84;
+  // Subtle outward sweep arc halfway through folding so wings physically swing around the shoulders
+  const sweepArc = Math.sin(e * Math.PI) * r * 0.14;
+
+  const fillColor = lerpColor(p.wing, p.primary, e);
+  const edgeColor = lerpColor(p.wingEdge, p.secondary, e);
+
+  // Morph every bezier point 1-to-1 from open wing -> folded dorsal wing
+  const p0x = lerpNum(r * 0.15, r * 0.08, e);
+  const p0y = lerpNum(0, r * 0.01, e);
+  const c1x = lerpNum(r * 0.35, -r * 0.32, e);
+  const c1y = lerpNum(wSpan * 0.65, r * 0.46, e) + sweepArc;
+  const t1x = lerpNum(-r * 0.05, -r * 1.04, e);
+  const t1y = lerpNum(wSpan, r * 0.25, e) + sweepArc * 0.7;
+  const c2x = lerpNum(-wChord * 0.35, -r * 0.86, e);
+  const c2y = lerpNum(wSpan * 0.82, r * 0.15, e) + sweepArc * 0.45;
+  const t2x = lerpNum(-wChord * 0.48, -r * 0.74, e);
+  const t2y = lerpNum(wSpan * 0.58, r * 0.07, e) + sweepArc * 0.3;
+  const c3x = lerpNum(-wChord * 0.72, -r * 0.52, e);
+  const c3y = lerpNum(wSpan * 0.44, -r * 0.04, e);
+  const t3x = lerpNum(-wChord * 0.66, -r * 0.18, e);
+  const t3y = lerpNum(wSpan * 0.18, -r * 0.02, e);
+  const c4x = lerpNum(-wChord * 0.45, -r * 0.06, e);
+  const c4y = lerpNum(0, -r * 0.01, e);
+
+  const shadowAlpha = Math.max(0, (e - 0.35) / 0.65) * 0.32;
+  const ridgeAlpha = Math.max(0, (e - 0.35) / 0.65) * 0.48;
+
   for (const side of [-1, 1]) {
     ctx.save();
-    ctx.translate(r * 0.04, side * r * 0.26);
+    ctx.translate(lerpNum(r * 0.06, r * 0.14, e), side * lerpNum(r * 0.35, r * 0.13, e));
     ctx.scale(1, side);
-    ctx.rotate(-0.1 + flap * 0.18);
+    ctx.rotate(lerpNum(-0.14 + flap * 0.28, 0, e));
+
+    // Soft contact shadow rises smoothly beneath the wing as it settles over the dragon's back
+    if (shadowAlpha > 0.01) {
+      ctx.fillStyle = `rgba(15, 23, 42, ${shadowAlpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.moveTo(p0x, p0y + r * 0.08);
+      ctx.quadraticCurveTo(c1x, c1y + r * 0.07, t1x, t1y + r * 0.07);
+      ctx.quadraticCurveTo(c2x, c2y + r * 0.07, t2x, t2y + r * 0.06);
+      ctx.quadraticCurveTo(c3x, c3y + r * 0.05, t3x, t3y + r * 0.04);
+      ctx.quadraticCurveTo(c4x, c4y + r * 0.04, p0x, p0y + r * 0.08);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Main morphing wing membrane
+    ctx.fillStyle = fillColor;
+    ctx.strokeStyle = edgeColor;
+    ctx.lineWidth = Math.max(2, r * lerpNum(0.08, 0.09, e));
+    ctx.beginPath();
+    ctx.moveTo(p0x, p0y);
+    ctx.quadraticCurveTo(c1x, c1y, t1x, t1y);
+    ctx.quadraticCurveTo(c2x, c2y, t2x, t2y);
+    ctx.quadraticCurveTo(c3x, c3y, t3x, t3y);
+    ctx.quadraticCurveTo(c4x, c4y, p0x, p0y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Bright top ridge highlight along leading wing bone when tucked on back
+    if (ridgeAlpha > 0.01) {
+      ctx.strokeStyle = `rgba(255, 255, 255, ${ridgeAlpha.toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.3, r * 0.048);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(lerpNum(r * 0.08, 0, e), lerpNum(r * 0.06, r * 0.05, e));
+      ctx.quadraticCurveTo(
+        lerpNum(r * 0.2, -r * 0.34, e),
+        lerpNum(wSpan * 0.56, r * 0.36, e) + sweepArc * 0.6,
+        lerpNum(-r * 0.05, -r * 0.88, e),
+        lerpNum(wSpan * 0.88, r * 0.22, e) + sweepArc * 0.5
+      );
+      ctx.stroke();
+    }
+
+    // Inner wing rib smoothly morphing into folded pleat crease
+    ctx.strokeStyle = edgeColor;
+    ctx.lineWidth = Math.max(1.2, r * 0.046);
+    ctx.globalAlpha = lerpNum(0.45, 0.65, e);
+    ctx.beginPath();
+    ctx.moveTo(lerpNum(0, -r * 0.08, e), lerpNum(r * 0.1, r * 0.06, e));
+    ctx.quadraticCurveTo(
+      lerpNum(-wChord * 0.15, -r * 0.42, e),
+      lerpNum(wSpan * 0.5, r * 0.24, e) + sweepArc * 0.45,
+      lerpNum(-wChord * 0.42, -r * 0.82, e),
+      lerpNum(wSpan * 0.55, r * 0.16, e) + sweepArc * 0.35
+    );
+    ctx.stroke();
+    if (e > 0.3) {
+      ctx.globalAlpha = ((e - 0.3) / 0.7) * 0.55;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.24, r * 0.03);
+      ctx.lineTo(-r * 0.62, r * 0.28 + sweepArc * 0.3);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Wing skin patterns smoothly riding the wing as it folds
+    const patX = lerpNum(-wChord * 0.14, -r * 0.46, e);
+    const patY = lerpNum(wSpan * 0.48, r * 0.18, e) + sweepArc * 0.4;
+    if (d.pattern === 'spots') {
+      ctx.fillStyle = p.belly;
+      ctx.beginPath();
+      ctx.arc(patX, patY, lerpNum(r * 0.1, r * 0.072, e), 0, Math.PI * 2);
+      ctx.fill();
+      if (e < 0.7) {
+        ctx.globalAlpha = 1 - e / 0.7;
+        ctx.beginPath();
+        ctx.arc(-wChord * 0.28, wSpan * 0.3, r * 0.075, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    } else if (d.pattern === 'stars') {
+      ctx.fillStyle = p.horn;
+      drawFourPointStar(ctx, patX, patY, lerpNum(r * 0.13, r * 0.095, e));
+      ctx.fill();
+    } else if (d.pattern === 'hearts') {
+      ctx.fillStyle = p.accent;
+      drawTinyHeart(ctx, patX, patY, lerpNum(r * 0.11, r * 0.082, e));
+      ctx.fill();
+    } else if (d.pattern === 'stripes') {
+      ctx.strokeStyle = edgeColor;
+      ctx.lineWidth = Math.max(1.6, r * lerpNum(0.07, 0.055, e));
+      ctx.lineCap = 'round';
+      ctx.globalAlpha = lerpNum(0.55, 0.68, e);
+      ctx.beginPath();
+      ctx.moveTo(lerpNum(r * 0.05, -r * 0.34, e), lerpNum(wSpan * 0.35, r * 0.06, e));
+      ctx.lineTo(
+        lerpNum(-wChord * 0.28, -r * 0.42, e),
+        lerpNum(wSpan * 0.38, r * 0.29, e) + sweepArc * 0.35
+      );
+      ctx.moveTo(lerpNum(-r * 0.02, -r * 0.56, e), lerpNum(wSpan * 0.65, r * 0.06, e));
+      ctx.lineTo(
+        lerpNum(-wChord * 0.25, -r * 0.64, e),
+        lerpNum(wSpan * 0.65, r * 0.26, e) + sweepArc * 0.35
+      );
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.restore();
+  }
+}
+
+function drawDragonAngelWings(
+  ctx: CanvasRenderingContext2D,
+  r: number,
+  flap: number,
+  wingFold = 0
+) {
+  const t = Math.max(0, Math.min(1, wingFold / 0.85));
+  const e = t * t * (3 - 2 * t);
+  const alpha = Math.max(0, 1 - e);
+  if (alpha <= 0.01) return;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.translate(r * lerpNum(0.04, 0.14, e), side * r * lerpNum(0.26, 0.12, e));
+    ctx.scale(lerpNum(1, 0.38, e), side * lerpNum(1, 0.2, e));
+    ctx.rotate(lerpNum(-0.1 + flap * 0.18, -1.05, e));
     ctx.fillStyle = '#FFFBEB';
     ctx.strokeStyle = '#F59E0B';
     ctx.lineWidth = Math.max(1.4, r * 0.05);
@@ -1686,65 +2053,136 @@ export function drawEnergyBlasts(ctx: CanvasRenderingContext2D, blasts: EnergyBl
     const b = blasts[i];
     const progress = 1 - Math.max(0, b.life / b.maxLife);
     const fade = Math.max(0, 1 - progress * progress);
-    const curRadius = 24 + (b.maxRadius - 24) * Math.min(1, progress * 1.15);
+    const curRadius = Math.min(
+      b.maxRadius,
+      24 + (b.maxRadius - 24) * Math.min(1, progress * 1.35)
+    );
+    const isFlame = b.kind === 'flame';
+    const coneHalf = b.coneHalf ?? (isFlame ? 0.56 : 0.66);
 
     ctx.save();
     ctx.translate(b.x, b.y);
     ctx.rotate(b.angle);
 
-    // 1. Directional energy blast cone
-    const coneHalf = 0.66;
-    const grad = ctx.createRadialGradient(0, 0, 12, 0, 0, curRadius);
-    grad.addColorStop(0, 'rgba(254, 240, 138, 0.85)');
-    grad.addColorStop(0.55, 'rgba(56, 189, 248, 0.52)');
-    grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-    ctx.globalAlpha = fade * 0.88;
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, curRadius, -coneHalf, coneHalf);
-    ctx.closePath();
-    ctx.fill();
-
-    // 2. Blazing shockwave crescent arcs blasting forward
-    ctx.globalAlpha = fade;
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = b.color;
-    ctx.lineWidth = 6 * fade + 1.5;
-    ctx.beginPath();
-    ctx.arc(0, 0, curRadius * 0.96, -coneHalf * 0.95, coneHalf * 0.95);
-    ctx.stroke();
-
-    ctx.strokeStyle = '#E0F2FE';
-    ctx.lineWidth = 3 * fade + 1;
-    ctx.beginPath();
-    ctx.arc(0, 0, curRadius * 0.68, -coneHalf * 0.8, coneHalf * 0.8);
-    ctx.stroke();
-
-    // 3. Jagged forward energy bolts inside the cone
-    ctx.strokeStyle = '#FEF08A';
-    ctx.lineWidth = 2.4;
-    for (const lane of [-0.36, 0, 0.36]) {
-      const endX = Math.cos(lane) * curRadius * 0.92;
-      const endY = Math.sin(lane) * curRadius * 0.92;
-      const midX = Math.cos(lane) * curRadius * 0.48;
-      const midY =
-        Math.sin(lane) * curRadius * 0.48 +
-        Math.sin(progress * 26 + lane * 8) * 14;
+    if (isFlame) {
+      // 1. Blazing layered dragon-breath fire cone ending cleanly at maxRadius
+      const grad = ctx.createRadialGradient(0, 0, 8, 0, 0, curRadius);
+      grad.addColorStop(0, 'rgba(255, 251, 235, 0.96)');
+      grad.addColorStop(0.28, 'rgba(254, 240, 138, 0.88)');
+      grad.addColorStop(0.62, 'rgba(249, 115, 22, 0.72)');
+      grad.addColorStop(0.92, 'rgba(239, 68, 68, 0.48)');
+      grad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+      ctx.globalAlpha = fade * 0.95;
+      ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.moveTo(12, 0);
-      ctx.lineTo(midX, midY);
-      ctx.lineTo(endX, endY);
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, curRadius, -coneHalf, coneHalf);
+      ctx.closePath();
+      ctx.fill();
+
+      // 2. Inner white-hot flame core cone
+      ctx.globalAlpha = fade * 0.82;
+      const coreGrad = ctx.createRadialGradient(0, 0, 4, 0, 0, curRadius * 0.68);
+      coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+      coreGrad.addColorStop(0.55, 'rgba(253, 224, 71, 0.68)');
+      coreGrad.addColorStop(1, 'rgba(249, 115, 22, 0)');
+      ctx.fillStyle = coreGrad;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, curRadius * 0.68, -coneHalf * 0.65, coneHalf * 0.65);
+      ctx.closePath();
+      ctx.fill();
+
+      // 3. Flickering flame tongues staying strictly inside curRadius & coneHalf
+      ctx.globalAlpha = fade * 0.88;
+      ctx.strokeStyle = '#FEF08A';
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 3.2 * fade + 1;
+      for (const lane of [-0.34, 0, 0.34]) {
+        const clampedLane = lane * (coneHalf / 0.56);
+        const endR = curRadius * 0.94;
+        const midR = curRadius * 0.5;
+        const wobble = Math.sin(progress * 28 + lane * 10) * Math.min(11, curRadius * 0.06);
+        ctx.beginPath();
+        ctx.moveTo(6, 0);
+        ctx.quadraticCurveTo(
+          Math.cos(clampedLane) * midR,
+          Math.sin(clampedLane) * midR + wobble,
+          Math.cos(clampedLane) * endR,
+          Math.sin(clampedLane) * endR
+        );
+        ctx.stroke();
+      }
+
+      // 4. Crisp outer fire edge arc showing exact flame reach
+      ctx.globalAlpha = fade * 0.9;
+      ctx.strokeStyle = '#FB923C';
+      ctx.lineWidth = 5 * fade + 1.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, curRadius * 0.98, -coneHalf, coneHalf);
+      ctx.stroke();
+
+      // 5. Tight warm mouth flare matching FLAME_INNER_RING (24px)
+      ctx.globalAlpha = fade * 0.72;
+      ctx.strokeStyle = '#FEF08A';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 10 + progress * 14, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      // 1. Directional roar energy blast cone matching exact ROAR_CONE_HALF & maxRadius
+      const grad = ctx.createRadialGradient(0, 0, 12, 0, 0, curRadius);
+      grad.addColorStop(0, 'rgba(254, 240, 138, 0.85)');
+      grad.addColorStop(0.55, 'rgba(56, 189, 248, 0.52)');
+      grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.globalAlpha = fade * 0.88;
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, curRadius, -coneHalf, coneHalf);
+      ctx.closePath();
+      ctx.fill();
+
+      // 2. Blazing shockwave crescent arcs blasting forward to the exact outer cone edge
+      ctx.globalAlpha = fade;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 6 * fade + 1.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, curRadius * 0.98, -coneHalf, coneHalf);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#E0F2FE';
+      ctx.lineWidth = 3 * fade + 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, curRadius * 0.68, -coneHalf * 0.85, coneHalf * 0.85);
+      ctx.stroke();
+
+      // 3. Jagged forward energy bolts inside the cone
+      ctx.strokeStyle = '#FEF08A';
+      ctx.lineWidth = 2.4;
+      for (const lane of [-0.36, 0, 0.36]) {
+        const endX = Math.cos(lane) * curRadius * 0.94;
+        const endY = Math.sin(lane) * curRadius * 0.94;
+        const midX = Math.cos(lane) * curRadius * 0.48;
+        const midY =
+          Math.sin(lane) * curRadius * 0.48 +
+          Math.sin(progress * 26 + lane * 8) * 14;
+        ctx.beginPath();
+        ctx.moveTo(12, 0);
+        ctx.lineTo(midX, midY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+      }
+
+      // 4. Inner omnidirectional shock ring reaching exactly 96px (ROAR_INNER_RING)
+      ctx.globalAlpha = fade * 0.68;
+      ctx.strokeStyle = '#FDE047';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 18 + progress * 78, 0, Math.PI * 2);
       ctx.stroke();
     }
-
-    // 4. Inner omnidirectional shock ring around roaring dragon
-    ctx.globalAlpha = fade * 0.65;
-    ctx.strokeStyle = '#FDE047';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(0, 0, 18 + progress * 78, 0, Math.PI * 2);
-    ctx.stroke();
 
     ctx.restore();
   }

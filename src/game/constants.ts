@@ -1,11 +1,11 @@
-import {
+import type {
   CosmeticSlot,
   DragonCosmeticId,
   DragonPalette,
   DragonPatternId,
   DragonTierName,
   MatchBoostId,
-} from '../types/game';
+} from '../types/game.ts';
 
 export const WORLD_WIDTH = 6400;
 export const WORLD_HEIGHT = 6400;
@@ -144,8 +144,24 @@ export function getDragonTier(radius: number): DragonTierName {
   return 'Giant Elder';
 }
 
-export const PLAZA_WIDTH = 7200;
-export const PLAZA_HEIGHT = 5400;
+export const PLAZA_WIDTH = 30000;
+export const PLAZA_HEIGHT = 30000;
+export const HUB_X = PLAZA_WIDTH * 0.5; // 15000
+export const HUB_Y = PLAZA_HEIGHT * 0.5; // 15000
+export const CENTER_SQUARE_MIN = 4200;
+export const CENTER_SQUARE_MAX = 25800; // 21,600 x 21,600 (16x larger area than old 5,400 x 5,400!)
+export const WING_MIN = HUB_X - 1000; // 14000
+export const WING_MAX = HUB_X + 1000; // 16000
+export const GATEWAY_THICKNESS = 720;
+export const NORTH_GW_MIN = CENTER_SQUARE_MIN - GATEWAY_THICKNESS; // 3480
+export const SOUTH_GW_MAX = CENTER_SQUARE_MAX + GATEWAY_THICKNESS; // 26520
+export const WEST_GW_MIN = CENTER_SQUARE_MIN - GATEWAY_THICKNESS; // 3480
+export const EAST_GW_MAX = CENTER_SQUARE_MAX + GATEWAY_THICKNESS; // 26520
+export const OUTER_CITADEL_MIN = NORTH_GW_MIN - 2000; // 1480
+export const OUTER_CITADEL_MAX = SOUTH_GW_MAX + 2000; // 28520
+export const CITADEL_WORLD_MIN = OUTER_CITADEL_MIN - 200; // 1280
+export const CITADEL_WORLD_MAX = OUTER_CITADEL_MAX + 200; // 28720
+export const CITADEL_WORLD_SPAN = CITADEL_WORLD_MAX - CITADEL_WORLD_MIN; // 27440
 
 export const BEST_SCORE_STORAGE_KEY = 'dragon_hoard_best_score_v1';
 export const PLAYER_CONFIG_STORAGE_KEY = 'dragon_hoard_player_config_v1';
@@ -155,9 +171,52 @@ export const SHOP_INVENTORY_STORAGE_KEY = 'dragon_hoard_shop_inventory_v1';
 export const SOCIAL_STATE_STORAGE_KEY = 'dragon_hoard_social_v1';
 export const FOUNTAIN_LAST_CLAIMED_STORAGE_KEY = 'dragon_hoard_fountain_claimed_v1';
 export const DAILY_CHALLENGES_STORAGE_KEY = 'dragon_hoard_daily_challenges_v1';
+export const COZY_HOME_STORAGE_KEY = 'dragon_cozy_home_config_v1';
+
+export const MAX_DRAGON_LEVEL = 30;
+
+export const DRAGON_LEVEL_NAMES: string[] = [
+  'Shellspark Pip',
+  'Tiny Hatchling',
+  'Pebble Whelp',
+  'Ember Nibbler',
+  'Fluffscale Sprout',
+  'Cinder Fledgling',
+  'Meadow Hopper',
+  'Dewdrop Drake',
+  'Breeze Runner',
+  'Copper Winglet',
+  'Cloud Skimmer',
+  'Young Drake',
+  'Ridge Glider',
+  'Suncrest Flyer',
+  'Gale Strider',
+  'Sky Wyvern',
+  'Frostpeak Soarer',
+  'Stormwing Lancer',
+  'Obsidian Talon',
+  'Ruby Crest',
+  'Royal Dragon',
+  'Citadel Warden',
+  'Magma Sovereign',
+  'Arcane Archdrake',
+  'Starlight Regent',
+  'Aurora Leviathan',
+  'Giant Elder',
+  'Mythic Behemoth',
+  'Astral Monarch',
+  'Eternal Apex Wyrm',
+];
+
+export function getLevelName(level: number): string {
+  const idx = Math.max(0, Math.min(DRAGON_LEVEL_NAMES.length - 1, Math.floor(level) - 1));
+  return DRAGON_LEVEL_NAMES[idx];
+}
 
 export interface DragonLevelProgress {
   level: number;
+  levelName: string;
+  isMaxLevel: boolean;
   totalXp: number;
   currentLevelXp: number;
   nextLevelXp: number;
@@ -170,7 +229,7 @@ export interface DragonLevelProgress {
 
 export function xpForNextLevel(level: number): number {
   const safeLvl = Math.max(1, Math.floor(level));
-  return 180 + (safeLvl - 1) * 140;
+  return 420 + (safeLvl - 1) * 320 + Math.floor((safeLvl - 1) * (safeLvl - 1) * 28);
 }
 
 export function getDragonLevelProgress(totalXp: number): DragonLevelProgress {
@@ -178,23 +237,29 @@ export function getDragonLevelProgress(totalXp: number): DragonLevelProgress {
   let level = 1;
   let needed = xpForNextLevel(level);
 
-  while (remaining >= needed && level < 50) {
+  while (remaining >= needed && level < MAX_DRAGON_LEVEL) {
     remaining -= needed;
     level++;
     needed = xpForNextLevel(level);
   }
 
+  const isMaxLevel = level >= MAX_DRAGON_LEVEL;
   const growthSteps = level - 1;
+  const finalNeeded = isMaxLevel ? xpForNextLevel(MAX_DRAGON_LEVEL - 1) : needed;
+  const finalCurrent = isMaxLevel ? finalNeeded : remaining;
+
   return {
     level,
+    levelName: getLevelName(level),
+    isMaxLevel,
     totalXp: Math.max(0, Math.floor(totalXp)),
-    currentLevelXp: remaining,
-    nextLevelXp: needed,
-    progressPct: Math.min(100, Math.max(0, (remaining / needed) * 100)),
-    courtyardRadius: 24 + Math.min(20, growthSteps * 1.6),
-    minigameRadius: 24 + Math.min(12, growthSteps * 1.0),
-    battleBonusMass: Math.min(160, growthSteps * 10),
-    previewRadius: 32 + Math.min(12, growthSteps * 1.0),
+    currentLevelXp: finalCurrent,
+    nextLevelXp: finalNeeded,
+    progressPct: isMaxLevel ? 100 : Math.min(100, Math.max(0, (remaining / needed) * 100)),
+    courtyardRadius: 22 + growthSteps * 1.15,
+    minigameRadius: 22 + growthSteps * 0.65,
+    battleBonusMass: growthSteps * 12,
+    previewRadius: 30 + growthSteps * 0.72,
   };
 }
 
